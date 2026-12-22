@@ -867,9 +867,14 @@ func newGenImports() *genImports {
 
 type clientData struct {
 	Name     string
-	Entities []model.Entity
+	Entities []clientEntity
 	Wrapper  bool
 	Imports  string
+}
+
+type clientEntity struct {
+	Name, PatchMethod string
+	Fields            []model.Field
 }
 
 func newClientData(pkg *model.Package, name string, wrapper bool) clientData {
@@ -880,20 +885,27 @@ func newClientData(pkg *model.Package, name string, wrapper bool) clientData {
 	if !wrapper && len(pkg.Entities) > 0 {
 		g.mg["github.com/dgraph-io/dgdao/typed"] = true
 	}
+	used := make(map[string]bool)
+	for _, e := range pkg.Entities {
+		used[e.Name] = true
+	}
 	data := clientData{Name: name, Wrapper: wrapper}
 	for _, e := range pkg.Entities {
-		e.Fields = patchFields(e.Fields, pkg.Imports)
-		g.addScalarImports(nonSliceScalarFields(e.Fields), pkg.Imports)
-		data.Entities = append(data.Entities, e)
+		method := "Patch" + e.Name
+		for used[method] {
+			method += "ByUID"
+		}
+		used[method] = true
+		data.Entities = append(data.Entities, clientEntity{e.Name, method, g.patchFields(e)})
 	}
 	data.Imports = g.block()
 	return data
 }
 
 // Patches write forward edges and single JSON scalars only.
-func patchFields(fields []model.Field, imports map[string]string) []model.Field {
+func (g *genImports) patchFields(e model.Entity) []model.Field {
 	var out []model.Field
-	for _, f := range fields {
+	for _, f := range e.Fields {
 		if f.IsUID || f.IsDType || f.IsPrivate || f.IsSkipped || f.Predicate == "-" || strings.HasPrefix(f.Predicate, "~") {
 			continue
 		}
@@ -907,15 +919,40 @@ func patchFields(fields []model.Field, imports map[string]string) []model.Field 
 		}
 		// The parser describes unsupported expressions with their Go AST type.
 		qualifier, name, qualified := strings.Cut(typ, ".")
-		if !token.IsIdentifier(qualifier) || qualified && (!token.IsIdentifier(name) || imports[qualifier] == "") {
+		if !token.IsIdentifier(qualifier) {
 			continue
 		}
-		if qualified && imports[qualifier] == "time" {
-			f.GoType = strings.Replace(f.GoType, qualifier+".", "time.", 1)
+		if qualified {
+			path := e.Imports[qualifier]
+			if path == "" || !token.IsIdentifier(name) {
+				continue
+			}
+			alias := g.patchAlias(path)
+			f.GoType = strings.Replace(f.GoType, qualifier+".", alias+".", 1)
 		}
 		out = append(out, f)
 	}
 	return out
+}
+
+// One client combines fields from files that can use different local aliases.
+func (g *genImports) patchAlias(path string) string {
+	if path == "time" || path == "context" {
+		g.std[path] = true
+		return path
+	}
+	if path == "github.com/dgraph-io/dgo/v250" {
+		return "dgo"
+	}
+	if g.mg[path] {
+		return filepath.Base(path)
+	}
+	if spec, ok := g.other[path]; ok {
+		return spec.Alias
+	}
+	alias := fmt.Sprintf("scalar%d", len(g.other)+1)
+	g.other[path] = ImportSpec{Path: path, Alias: alias}
+	return alias
 }
 
 // addEntitySideImports adds the imports needed by the entity, accessors, and
@@ -941,12 +978,8 @@ func (g *genImports) addEntitySideImports(e model.Entity, imports map[string]str
 	}
 	// time + external imports over all non-edge scalar fields (non-slice ∪ slice).
 	scalarFields := append(append([]model.Field{}, nonSliceScalarFields(e.Fields)...), sliceFields...)
-	g.addScalarImports(scalarFields, imports)
-}
-
-func (g *genImports) addScalarImports(scalarFields []model.Field, imports map[string]string) {
 	for _, f := range scalarFields {
-		if strings.HasPrefix(strings.TrimLeft(f.GoType, "[]*"), "time.") {
+		if strings.Contains(f.GoType, "time.") {
 			g.std["time"] = true
 		}
 	}

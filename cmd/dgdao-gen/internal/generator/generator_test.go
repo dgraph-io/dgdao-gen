@@ -756,15 +756,29 @@ func TestSchemaPatchTypes(t *testing.T) {
 	dir := t.TempDir()
 	src := `package schema
 import datetime "time"
+import "github.com/dgraph-io/dgdao"
+import "encoding/json"
 type FilmPatch struct{}
 type Optional[T any] struct{ Value T }
 type Film struct {
 	UID string ` + "`json:\"uid\"`" + `
 	DType []string ` + "`json:\"dgraph.type\"`" + `
+	Description dgdao.SimString ` + "`json:\"description\"`" + `
+	Rating json.Number ` + "`json:\"rating\"`" + `
 	Premiere datetime.Time ` + "`json:\"premiere\"`" + `
 	Tagline Optional[string] ` + "`json:\"tagline\"`" + `
 }`
 	if err := os.WriteFile(filepath.Join(dir, "film.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	other := `package schema
+import j "encoding/json"
+type PatchFilm struct {
+	UID string ` + "`json:\"uid\"`" + `
+	DType []string ` + "`json:\"dgraph.type\"`" + `
+	Rating j.Number ` + "`json:\"rating\"`" + `
+}`
+	if err := os.WriteFile(filepath.Join(dir, "other.go"), []byte(other), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	pkg, err := parser.Parse(dir)
@@ -782,7 +796,9 @@ type Film struct {
 	}
 	client := string(data)
 	if strings.Count(client, `"time"`) != 1 || !strings.Contains(client, "SetPremiere(value time.Time)") ||
-		strings.Contains(client, "SetTagline(") || strings.Contains(client, "type FilmPatch ") {
+		strings.Count(client, `"github.com/dgraph-io/dgdao"`) != 1 || !strings.Contains(client, "SetDescription(value dgdao.SimString)") ||
+		strings.Count(client, `"encoding/json"`) != 1 || strings.Count(client, "SetRating(value scalar1.Number)") != 2 ||
+		!strings.Contains(client, "PatchFilmByUID(uid string)") || strings.Contains(client, "SetTagline(") || strings.Contains(client, "type FilmPatch ") {
 		t.Fatalf("invalid schema client:\n%s", client)
 	}
 }

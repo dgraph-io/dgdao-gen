@@ -7,8 +7,8 @@ type patch{{ $E }} struct {
     conn dgdao.Client
 }
 
-// Patch{{ $E }} starts a standalone mutation that bypasses record hooks and defaults.
-func (c *Client) Patch{{ $E }}(uid string) *patch{{ $E }} {
+// {{ .PatchMethod }} starts a standalone mutation that bypasses record hooks and defaults.
+func (c *Client) {{ .PatchMethod }}(uid string) *patch{{ $E }} {
     return &patch{{ $E }}{changes: dgdao.NewPatch(uid), conn: {{ if $.Wrapper }}c.conn{{ else }}c.DgdaoClient{{ end }}}
 }
 

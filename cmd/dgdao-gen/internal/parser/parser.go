@@ -8,6 +8,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -181,8 +182,11 @@ func Parse(pkgDir string, opts ...ParseOption) (*model.Package, error) {
 	sort.Strings(fileNames)
 
 	var entities []model.Entity
+	imports := make(map[string]string)
 	for _, fname := range fileNames {
 		file := pkgAST.Files[fname]
+		fileImports := collectImports(file)
+		maps.Copy(imports, fileImports)
 		for _, decl := range file.Decls {
 			genDecl, ok := decl.(*ast.GenDecl)
 			if !ok || genDecl.Tok != token.TYPE {
@@ -211,13 +215,11 @@ func Parse(pkgDir string, opts ...ParseOption) (*model.Package, error) {
 				if err := checkReservedNames(entity.Name, entity.Fields); err != nil {
 					return nil, err
 				}
+				entity.Imports = fileImports
 				entities = append(entities, entity)
 			}
 		}
 	}
-
-	// Collect import mappings: package alias → full import path.
-	imports := collectImports(pkgAST)
 
 	// Read the module path from go.mod.
 	modulePath := readModulePath(pkgDir)
@@ -437,24 +439,15 @@ func typeString(expr ast.Expr) string {
 	}
 }
 
-// collectImports scans all files in the package and builds a map from package
-// alias (the local name used in qualified types like enums.ResourceType) to the
-// full import path (e.g., "github.com/Istari-digital/.../enums").
-func collectImports(pkg *ast.Package) map[string]string {
+func collectImports(file *ast.File) map[string]string {
 	imports := make(map[string]string)
-	for _, file := range pkg.Files {
-		for _, imp := range file.Imports {
-			path := strings.Trim(imp.Path.Value, `"`)
-			var alias string
-			if imp.Name != nil {
-				alias = imp.Name.Name
-			} else {
-				// Default alias is the last path segment.
-				parts := strings.Split(path, "/")
-				alias = parts[len(parts)-1]
-			}
-			imports[alias] = path
+	for _, imp := range file.Imports {
+		path := strings.Trim(imp.Path.Value, "`\"")
+		alias := filepath.Base(path)
+		if imp.Name != nil {
+			alias = imp.Name.Name
 		}
+		imports[alias] = path
 	}
 	return imports
 }
