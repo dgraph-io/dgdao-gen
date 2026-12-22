@@ -819,6 +819,22 @@ type PatchFilm struct {
 	}
 }
 
+func TestPatchFieldEligibility(t *testing.T) {
+	e := model.Entity{Fields: []model.Field{
+		{Predicate: "review@en", GoType: "string"},
+		{Predicate: "friends|since", GoType: "time.Time"},
+		{Predicate: "namespace", GoType: "string"},
+		{Predicate: "_STAR_ALL", GoType: "string"},
+		{Predicate: "embedding", GoType: "*VectorFloat32", TypeImport: "github.com/dolan-in/dgman/v2"},
+		{Predicate: "review.score", GoType: "int"},
+	}}
+	g := newGenImports()
+	fields := g.patchFields(e)
+	if len(fields) != 1 || fields[0].Predicate != "review.score" || g.block() != "" {
+		t.Fatalf("unexpected patch fields or imports: %+v %s", fields, g.block())
+	}
+}
+
 func TestGenerate_PatchPredicates(t *testing.T) {
 	pkg, err := parser.Parse(moviesDir(t))
 	if err != nil {

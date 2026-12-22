@@ -11,6 +11,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"text/template"
@@ -902,11 +903,18 @@ func newClientData(pkg *model.Package, name string, wrapper bool) clientData {
 	return data
 }
 
+// Match dgdao's patch predicate grammar, which excludes language tags and facets.
+var patchPredicate = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
+
 // Patches write forward edges and single JSON scalars only.
 func (g *genImports) patchFields(e model.Entity) []model.Field {
 	var out []model.Field
 	for _, f := range e.Fields {
-		if f.IsUID || f.IsDType || f.IsPrivate || f.IsSkipped || f.Predicate == "-" || strings.HasPrefix(f.Predicate, "~") {
+		if f.IsUID || f.IsDType || f.IsPrivate || f.IsSkipped || !patchPredicate.MatchString(f.Predicate) {
+			continue
+		}
+		switch f.Predicate {
+		case "-", "uid", "namespace", "_STAR_ALL", "dgraph.type":
 			continue
 		}
 		if f.IsEdge {
@@ -914,7 +922,7 @@ func (g *genImports) patchFields(e model.Entity) []model.Field {
 			continue
 		}
 		typ := strings.TrimLeft(f.GoType, "*")
-		if f.TypeHint == "geo" || f.TypeHint == "float32vector" || strings.HasSuffix(typ, ".VectorFloat32") {
+		if f.TypeHint == "geo" || f.TypeHint == "float32vector" || typ == "VectorFloat32" || strings.HasSuffix(typ, ".VectorFloat32") {
 			continue
 		}
 		// The parser describes unsupported expressions with their Go AST type.
