@@ -34,20 +34,22 @@ type Entity struct {
 
 // Field represents a single mapped field within an entity struct.
 type Field struct {
-	Name       string   // Go field name, e.g. "InitialReleaseDate" or "name"
-	GoType     string   // Go type as string, e.g. "time.Time", "string", "[]Genre", "*Director"
-	JSONTag    string   // Value from the json struct tag, e.g. "initialReleaseDate"
-	Predicate  string   // Resolved Dgraph predicate name
-	IsEdge     bool     // True if the field type is a slice of another entity or *Entity
-	EdgeEntity string   // Target entity name for edge fields, e.g. "Genre"
-	IsReverse  bool     // True if dgraph tag contains "reverse" or predicate starts with "~"
-	HasCount   bool     // True if dgraph tag contains "count"
-	Indexes    []string // Parsed index directives, e.g. ["hash", "term", "trigram", "fulltext"]
-	TypeHint   string   // Value from dgraph "type=" directive, e.g. "geo", "datetime"
-	IsUID      bool     // True if the field represents the UID
-	IsDType    bool     // True if the field represents the DType (dgraph.type)
-	OmitEmpty  bool     // True if json tag contains ",omitempty"
-	Upsert     bool     // True if dgraph tag contains "upsert"
+	IsCollection bool     // Named slice, array, or map, including types from other packages.
+	TypeImport   string   // Import path for this field type, resolved in its declaring file.
+	Name         string   // Go field name, e.g. "InitialReleaseDate" or "name"
+	GoType       string   // Go type as string, e.g. "time.Time", "string", "[]Genre", "*Director"
+	JSONTag      string   // Value from the json struct tag, e.g. "initialReleaseDate"
+	Predicate    string   // Resolved Dgraph predicate name
+	IsEdge       bool     // True if the field type is a slice of another entity or *Entity
+	EdgeEntity   string   // Target entity name for edge fields, e.g. "Genre"
+	IsReverse    bool     // True if dgraph tag contains "reverse" or predicate starts with "~"
+	HasCount     bool     // True if dgraph tag contains "count"
+	Indexes      []string // Parsed index directives, e.g. ["hash", "term", "trigram", "fulltext"]
+	TypeHint     string   // Value from dgraph "type=" directive, e.g. "geo", "datetime"
+	IsUID        bool     // True if the field represents the UID
+	IsDType      bool     // True if the field represents the DType (dgraph.type)
+	OmitEmpty    bool     // True if json tag contains ",omitempty"
+	Upsert       bool     // True if dgraph tag contains "upsert"
 
 	IsPrivate      bool   // True if the Go field name is lowercase (unexported)
 	IsSingularEdge bool   // True if edge field has validate:"max=1" or validate:"len=1", or is *Entity type

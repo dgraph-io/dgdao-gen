@@ -793,7 +793,7 @@ type MultiName struct {
 				continue
 			}
 			var parseErr error
-			entity, found, parseErr = parseStruct(typeSpec.Name.Name, st, map[string]bool{}, false)
+			entity, found, parseErr = parseStruct(typeSpec.Name.Name, st, map[string]bool{}, nil, false)
 			if parseErr != nil {
 				t.Fatalf("parseStruct returned unexpected error: %v", parseErr)
 			}

@@ -752,6 +752,140 @@ type Plain struct {
 	}
 }
 
+func TestSchemaPatchTypes(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.org/schema\n\ngo 1.25\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	types := filepath.Join(dir, "v2")
+	if err := os.Mkdir(types, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(types, "types.go"), []byte("package formats\nimport \"net/url\"\ntype Params = url.Values\ntype Format string\ntype Labels []string\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	src := `package schema
+import datetime "time"
+import "github.com/dgraph-io/dgdao"
+import "encoding/json"
+import "example.org/schema/v2"
+type FilmPatch struct{}
+type Tags []string
+type Names = *[]string
+type Feature = PatchFilm
+type Ref = *Feature
+type ImportedLabels = formats.Labels
+type Stamp = *datetime.Time
+type Cast []Ref
+type List[T any] []T
+type Directors = List[*PatchFilm]
+type Optional[T any] struct{ Value T }
+type Film struct {
+	UID string ` + "`json:\"uid\"`" + `
+	DType []string ` + "`json:\"dgraph.type\"`" + `
+	Directors Directors ` + "`json:\"directors\"`" + `
+	Tags Tags ` + "`json:\"tags\"`" + `
+	Names Names ` + "`json:\"names\"`" + `
+	Params formats.Params ` + "`json:\"params\"`" + `
+	Labels formats.Labels ` + "`json:\"labels\"`" + `
+	Related Ref ` + "`json:\"related\"`" + `
+	Cast Cast ` + "`json:\"cast\"`" + `
+	Description dgdao.SimString ` + "`json:\"description\"`" + `
+	Rating json.Number ` + "`json:\"rating\"`" + `
+	Format formats.Format ` + "`json:\"format\"`" + `
+	Premiere datetime.Time ` + "`json:\"premiere\"`" + `
+	Tagline Optional[string] ` + "`json:\"tagline\"`" + `
+}`
+	if err := os.WriteFile(filepath.Join(dir, "film.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	other := `package schema
+import j "encoding/json"
+import . "time"
+type PatchFilm struct {
+    Published Stamp ` + "`json:\"published\"`" + `
+    Categories ImportedLabels ` + "`json:\"categories\"`" + `
+    Original *Feature ` + "`json:\"original\"`" + `
+    Versions []*Feature ` + "`json:\"versions\"`" + `
+	UID string ` + "`json:\"uid\"`" + `
+	DType []string ` + "`json:\"dgraph.type\"`" + `
+	Screening *Time ` + "`json:\"screening\"`" + `
+ Rating j.Number ` + "`json:\"rating\"`" + `
+}`
+	if err := os.WriteFile(filepath.Join(dir, "other.go"), []byte(other), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := parser.Parse(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := flatConfig(pkg, dir)
+	cfg.NoEntities, cfg.NoCLI = true, true
+	if err := Generate(pkg, cfg); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "client_gen.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := string(data)
+	if strings.Count(client, `"time"`) != 1 || !strings.Contains(client, "SetPremiere(value time.Time)") ||
+		strings.Count(client, `"github.com/dgraph-io/dgdao"`) != 1 || !strings.Contains(client, "SetDescription(value dgdao.SimString)") ||
+		strings.Count(client, `"encoding/json"`) != 1 || strings.Count(client, "SetRating(value scalar1.Number)") != 2 ||
+		!strings.Contains(client, "SetFormat(value scalar2.Format)") || !strings.Contains(client, "ClearFormat()") ||
+		!strings.Contains(client, "SetScreening(value *time.Time)") ||
+		!strings.Contains(client, "SetPublished(value Stamp)") || strings.Contains(client, "SetCategories(") ||
+		!strings.Contains(client, "RemoveOriginal(targetUID string)") || !strings.Contains(client, "RemoveVersions(uids ...string)") ||
+		strings.Contains(client, "SetParams(") || strings.Contains(client, "SetNames(") ||
+		strings.Contains(client, "SetLabels(") || !strings.Contains(client, "RemoveRelated(targetUID string)") ||
+		strings.Contains(client, "SetDirectors(") || !strings.Contains(client, "RemoveDirectors(uids ...string)") ||
+		strings.Contains(client, "SetTags(") || strings.Contains(client, "SetCast(") || !strings.Contains(client, "RemoveCast(uids ...string)") ||
+		!strings.Contains(client, "PatchFilmByUID(uid string)") || strings.Contains(client, "SetTagline(") || strings.Contains(client, "type FilmPatch ") {
+		t.Fatalf("invalid schema client:\n%s", client)
+	}
+}
+
+func TestPatchFieldEligibility(t *testing.T) {
+	e := model.Entity{Fields: []model.Field{
+		{Predicate: "review@en", GoType: "string"},
+		{Predicate: "friends|since", GoType: "time.Time"},
+		{Predicate: "namespace", GoType: "string"},
+		{Predicate: "_STAR_ALL", GoType: "string"},
+		{Predicate: "embedding", GoType: "*VectorFloat32", TypeImport: "github.com/dolan-in/dgman/v2"},
+		{Predicate: "review.score", GoType: "int"},
+	}}
+	g := newGenImports()
+	fields := g.patchFields(e)
+	if len(fields) != 1 || fields[0].Predicate != "review.score" || g.block() != "" {
+		t.Fatalf("unexpected patch fields or imports: %+v %s", fields, g.block())
+	}
+}
+
+func TestGenerate_PatchPredicates(t *testing.T) {
+	pkg, err := parser.Parse(moviesDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := Generate(pkg, flatConfig(pkg, dir)); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "client_gen.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`Set("initial_release_date", value)`, `DeletePredicate("initial_release_date")`, `DeleteEdge("genre", uid)`} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("missing patch operation %s", want)
+		}
+	}
+	for _, avoid := range []string{"patchGenre) RemoveFilms", "patchStudio) SetEmbedding", "patchStudio) SetTags", "patchFilm) ClearUID", "patchFilm) ClearDType"} {
+		if strings.Contains(string(data), avoid) {
+			t.Errorf("unexpected patch method %s", avoid)
+		}
+	}
+}
+
 func TestGenerate_EmitsSchemaClientFactory(t *testing.T) {
 	srcDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(srcDir, "go.mod"), []byte("module example.com/test\n\ngo 1.25\n"), 0o644); err != nil {

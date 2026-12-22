@@ -1,14 +1,6 @@
 package {{ .Name }}
 
-import (
-	"context"
-
-	"github.com/dgraph-io/dgo/v250"
-	"github.com/dgraph-io/dgdao"
-{{- if .Entities }}
-	"github.com/dgraph-io/dgdao/typed"
-{{- end }}
-)
+{{ .Imports }}
 
 // Client is a top-level holder for per-entity typed clients bound to a single
 // dgdao.Client connection. Global operations (schema, drops, raw queries,
@@ -73,3 +65,5 @@ func (c *Client) DgraphClient() (*dgo.Dgraph, func(), error) {
 func (c *Client) WithRetry(ctx context.Context, policy dgdao.RetryPolicy, fn func() error) error {
 	return c.DgdaoClient.WithRetry(ctx, policy, fn)
 }
+
+{{ template "patch.go.tmpl" . }}

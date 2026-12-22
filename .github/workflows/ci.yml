@@ -29,7 +29,12 @@ jobs:
       - name: Build
         run: go build ./...
 
+      - name: Verify generated movie clients
+        run: |
+          go generate ./cmd/dgdao-gen/internal/parser/testdata/movies
+          git diff --exit-code -- cmd/dgdao-gen/internal/parser/testdata/movies
+
       - name: Unit tests
         # -short skips integration/e2e tests that need a running Dgraph instance,
         # which CI does not provision.
-        run: go test -short -race ./...
+        run: go test -short -race ./... ./cmd/dgdao-gen/internal/parser/testdata/movies

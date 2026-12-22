@@ -8,8 +8,10 @@ import (
 	"embed"
 	"fmt"
 	"go/format"
+	"go/token"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"text/template"
@@ -221,13 +223,7 @@ func Generate(pkg *model.Package, cfg Config) error {
 
 	// 2. schema_client.go.tmpl → client_gen.go (SchemaClientDir, gated by NoSchemaClients)
 	if !cfg.NoSchemaClients {
-		schemaClientData := struct {
-			Name     string
-			Entities []model.Entity
-		}{
-			Name:     schemaClientPkg,
-			Entities: pkg.Entities,
-		}
+		schemaClientData := newClientData(pkg, schemaClientPkg, false)
 		if err := executeAndWrite(tmpl, "schema_client.go.tmpl", schemaClientData, filepath.Join(cfg.SchemaClientDir, "client_gen.go")); err != nil {
 			return err
 		}
@@ -235,17 +231,7 @@ func Generate(pkg *model.Package, cfg Config) error {
 
 	// 3. wrapper_client.go.tmpl → client_gen.go (EntityClientDir, gated by NoEntities || NoEntityClients)
 	if !cfg.NoEntities && !cfg.NoEntityClients {
-		wrapperClientData := struct {
-			EntityPackageName string
-			SchemaAlias       string
-			SchemaImportPath  string
-			Entities          []model.Entity
-		}{
-			EntityPackageName: entityClientPkg,
-			SchemaAlias:       schemaAlias,
-			SchemaImportPath:  schemaImportPath,
-			Entities:          pkg.Entities,
-		}
+		wrapperClientData := newClientData(pkg, entityClientPkg, true)
 		if err := executeAndWrite(tmpl, "wrapper_client.go.tmpl", wrapperClientData, filepath.Join(cfg.EntityClientDir, "client_gen.go")); err != nil {
 			return err
 		}
@@ -878,6 +864,104 @@ func newGenImports() *genImports {
 		mg:    map[string]bool{},
 		other: map[string]ImportSpec{},
 	}
+}
+
+type clientData struct {
+	Name     string
+	Entities []clientEntity
+	Wrapper  bool
+	Imports  string
+}
+
+type clientEntity struct {
+	Name, PatchMethod string
+	Fields            []model.Field
+}
+
+func newClientData(pkg *model.Package, name string, wrapper bool) clientData {
+	g := newGenImports()
+	g.std["context"] = true
+	g.mg["github.com/dgraph-io/dgo/v250"] = true
+	g.mg["github.com/dgraph-io/dgdao"] = true
+	if !wrapper && len(pkg.Entities) > 0 {
+		g.mg["github.com/dgraph-io/dgdao/typed"] = true
+	}
+	used := make(map[string]bool)
+	for _, e := range pkg.Entities {
+		used[e.Name] = true
+	}
+	data := clientData{Name: name, Wrapper: wrapper}
+	for _, e := range pkg.Entities {
+		method := "Patch" + e.Name
+		for used[method] {
+			method += "ByUID"
+		}
+		used[method] = true
+		data.Entities = append(data.Entities, clientEntity{e.Name, method, g.patchFields(e)})
+	}
+	data.Imports = g.block()
+	return data
+}
+
+// Match dgdao's patch predicate grammar, which excludes language tags and facets.
+var patchPredicate = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
+
+// Patches write forward edges and single JSON scalars only.
+func (g *genImports) patchFields(e model.Entity) []model.Field {
+	var out []model.Field
+	for _, f := range e.Fields {
+		if f.IsUID || f.IsDType || f.IsPrivate || f.IsSkipped || !patchPredicate.MatchString(f.Predicate) {
+			continue
+		}
+		switch f.Predicate {
+		case "-", "uid", "namespace", "_STAR_ALL", "dgraph.type":
+			continue
+		}
+		if f.IsEdge {
+			out = append(out, f)
+			continue
+		}
+		typ := strings.TrimLeft(f.GoType, "*")
+		if f.IsCollection || f.TypeHint == "geo" || f.TypeHint == "float32vector" || typ == "VectorFloat32" || strings.HasSuffix(typ, ".VectorFloat32") {
+			continue
+		}
+		// The parser describes unsupported expressions with their Go AST type.
+		qualifier, name, qualified := strings.Cut(typ, ".")
+		if !token.IsIdentifier(qualifier) {
+			continue
+		}
+		if qualified && (f.TypeImport == "" || !token.IsIdentifier(name)) {
+			continue
+		}
+		if f.TypeImport != "" {
+			if !qualified {
+				name = typ
+			}
+			f.GoType = strings.TrimSuffix(f.GoType, typ) + g.patchAlias(f.TypeImport) + "." + name
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// One client combines fields from files that can use different local aliases.
+func (g *genImports) patchAlias(path string) string {
+	if path == "time" || path == "context" {
+		g.std[path] = true
+		return path
+	}
+	if path == "github.com/dgraph-io/dgo/v250" {
+		return "dgo"
+	}
+	if g.mg[path] {
+		return filepath.Base(path)
+	}
+	if spec, ok := g.other[path]; ok {
+		return spec.Alias
+	}
+	alias := fmt.Sprintf("scalar%d", len(g.other)+1)
+	g.other[path] = ImportSpec{Path: path, Alias: alias}
+	return alias
 }
 
 // addEntitySideImports adds the imports needed by the entity, accessors, and

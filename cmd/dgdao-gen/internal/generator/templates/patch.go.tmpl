@@ -1,0 +1,46 @@
+{{- range .Entities }}
+{{- $E := .Name }}
+
+// patch{{ $E }} collects changes to one {{ $E }}.
+type patch{{ $E }} struct {
+    changes *dgdao.Patch
+    conn dgdao.Client
+}
+
+// {{ .PatchMethod }} starts a standalone mutation that bypasses record hooks and defaults.
+func (c *Client) {{ .PatchMethod }}(uid string) *patch{{ $E }} {
+    return &patch{{ $E }}{changes: dgdao.NewPatch(uid), conn: {{ if $.Wrapper }}c.conn{{ else }}c.DgdaoClient{{ end }}}
+}
+
+{{ range .Fields }}
+{{- if .IsEdge }}
+{{- if .IsSingularEdge }}
+func (p *patch{{ $E }}) Remove{{ .Name }}(targetUID string) *patch{{ $E }} {
+    p.changes.DeleteEdge({{ printf "%q" .Predicate }}, targetUID)
+    return p
+}
+{{ else }}
+func (p *patch{{ $E }}) Remove{{ .Name }}(uids ...string) *patch{{ $E }} {
+    for _, uid := range uids {
+        p.changes.DeleteEdge({{ printf "%q" .Predicate }}, uid)
+    }
+    return p
+}
+{{ end }}
+{{- else }}
+func (p *patch{{ $E }}) Set{{ .Name }}(value {{ .GoType }}) *patch{{ $E }} {
+    p.changes.Set({{ printf "%q" .Predicate }}, value)
+    return p
+}
+
+func (p *patch{{ $E }}) Clear{{ .Name }}() *patch{{ $E }} {
+    p.changes.DeletePredicate({{ printf "%q" .Predicate }})
+    return p
+}
+{{ end }}
+{{- end }}
+// Apply commits the changes together and returns any validation or mutation error.
+func (p *patch{{ $E }}) Apply(ctx context.Context) error {
+    return p.changes.Apply(ctx, p.conn)
+}
+{{ end }}

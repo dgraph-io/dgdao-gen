@@ -6,8 +6,10 @@ package parser
 import (
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -170,7 +172,15 @@ func Parse(pkgDir string, opts ...ParseOption) (*model.Package, error) {
 	}
 
 	// First pass: collect all struct names so we can identify edges.
-	structNames := collectStructNames(pkgAST)
+	r := typeResolver{
+		build:    build.Default,
+		packages: make(map[string]string),
+		imported: make(map[string]map[string]*ast.TypeSpec),
+		sources:  make(map[ast.Expr]*ast.File),
+	}
+	r.build.Dir = pkgDir
+	structNames, definitions := r.collectTypes(pkgAST)
+	r.imported[""] = definitions
 
 	// Second pass: parse each struct into an Entity.
 	// Sort file names for deterministic entity ordering across runs.
@@ -181,8 +191,11 @@ func Parse(pkgDir string, opts ...ParseOption) (*model.Package, error) {
 	sort.Strings(fileNames)
 
 	var entities []model.Entity
+	imports := make(map[string]string)
 	for _, fname := range fileNames {
 		file := pkgAST.Files[fname]
+		fileImports, dots := r.collectImports(file)
+		maps.Copy(imports, fileImports)
 		for _, decl := range file.Decls {
 			genDecl, ok := decl.(*ast.GenDecl)
 			if !ok || genDecl.Tok != token.TYPE {
@@ -201,7 +214,7 @@ func Parse(pkgDir string, opts ...ParseOption) (*model.Package, error) {
 					continue
 				}
 
-				entity, isEntity, err := parseStruct(typeSpec.Name.Name, structType, structNames, cfg.allowValueElementEntitySlices)
+				entity, isEntity, err := parseStruct(typeSpec.Name.Name, structType, structNames, definitions, cfg.allowValueElementEntitySlices)
 				if err != nil {
 					return nil, err
 				}
@@ -211,13 +224,19 @@ func Parse(pkgDir string, opts ...ParseOption) (*model.Package, error) {
 				if err := checkReservedNames(entity.Name, entity.Fields); err != nil {
 					return nil, err
 				}
+				for i := range entity.Fields {
+					f := &entity.Fields[i]
+					typ := strings.TrimLeft(f.GoType, "*")
+					f.TypeImport = dots[typ]
+					if qualifier, name, ok := strings.Cut(typ, "."); ok {
+						typ, f.TypeImport = name, fileImports[qualifier]
+					}
+					f.IsCollection = r.isCollection(f.TypeImport, typ)
+				}
 				entities = append(entities, entity)
 			}
 		}
 	}
-
-	// Collect import mappings: package alias → full import path.
-	imports := collectImports(pkgAST)
 
 	// Read the module path from go.mod.
 	modulePath := readModulePath(pkgDir)
@@ -231,8 +250,63 @@ func Parse(pkgDir string, opts ...ParseOption) (*model.Package, error) {
 	}, nil
 }
 
-// collectStructNames returns a set of all exported struct type names in the package.
-func collectStructNames(pkg *ast.Package) map[string]bool {
+type typeResolver struct {
+	build    build.Context
+	packages map[string]string
+	imported map[string]map[string]*ast.TypeSpec
+	sources  map[ast.Expr]*ast.File
+}
+
+// Follow aliases in their own file scope, including across package boundaries.
+func (r *typeResolver) isCollection(path, name string) bool {
+	seen := make(map[ast.Expr]bool)
+	for {
+		spec := r.importedTypes(path)[name]
+		if spec == nil || seen[spec.Type] {
+			return false
+		}
+		expr := spec.Type
+		seen[expr] = true
+		file := r.sources[expr]
+	unwrap:
+		for {
+			switch t := ast.Unparen(expr).(type) {
+			case *ast.StarExpr:
+				expr = t.X
+			case *ast.IndexExpr:
+				expr = t.X
+			case *ast.IndexListExpr:
+				expr = t.X
+			default:
+				break unwrap
+			}
+		}
+		switch t := ast.Unparen(expr).(type) {
+		case *ast.ArrayType, *ast.MapType:
+			return true
+		case *ast.Ident:
+			name = t.Name
+			if r.importedTypes(path)[name] == nil && ast.IsExported(name) {
+				_, dots := r.collectImports(file)
+				if dots[name] == "" {
+					return false
+				}
+				path = dots[name]
+			}
+		case *ast.SelectorExpr:
+			imports, _ := r.collectImports(file)
+			name, path = t.Sel.Name, imports[typeString(t.X)]
+			if path == "" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+}
+
+func (r *typeResolver) collectTypes(pkg *ast.Package) (map[string]bool, map[string]*ast.TypeSpec) {
+	definitions := make(map[string]*ast.TypeSpec)
 	names := make(map[string]bool)
 	for _, file := range pkg.Files {
 		for _, decl := range file.Decls {
@@ -245,6 +319,8 @@ func collectStructNames(pkg *ast.Package) map[string]bool {
 				if !ok {
 					continue
 				}
+				definitions[typeSpec.Name.Name] = typeSpec
+				r.sources[typeSpec.Type] = file
 				if _, ok := typeSpec.Type.(*ast.StructType); ok {
 					if typeSpec.Name.IsExported() {
 						names[typeSpec.Name.Name] = true
@@ -253,14 +329,80 @@ func collectStructNames(pkg *ast.Package) map[string]bool {
 			}
 		}
 	}
-	return names
+	return names, definitions
+}
+
+func underlying(expr ast.Expr, definitions map[string]*ast.TypeSpec) ast.Expr {
+	for range len(definitions) {
+		id, ok := ast.Unparen(expr).(*ast.Ident)
+		if !ok || definitions[id.Name] == nil {
+			break
+		}
+		if _, ok := definitions[id.Name].Type.(*ast.StructType); ok {
+			return id
+		}
+		expr = definitions[id.Name].Type
+	}
+	inst, ok := ast.Unparen(expr).(*ast.IndexExpr)
+	if !ok {
+		return ast.Unparen(expr)
+	}
+	// Instantiate the element of a local generic slice such as List[*Director].
+	base, ok := inst.X.(*ast.Ident)
+	if !ok {
+		return inst
+	}
+	spec := definitions[base.Name]
+	if spec == nil || spec.TypeParams.NumFields() != 1 {
+		return inst
+	}
+	list, ok := spec.Type.(*ast.ArrayType)
+	if !ok || list.Len != nil {
+		return inst
+	}
+	param := spec.TypeParams.List[0].Names[0].Name
+	switch typeString(list.Elt) {
+	case param:
+		return &ast.ArrayType{Elt: inst.Index}
+	case "*" + param:
+		return &ast.ArrayType{Elt: &ast.StarExpr{X: inst.Index}}
+	}
+	return inst
+}
+
+// Resolve edge shapes without replacing named scalar types in method signatures.
+func fieldShape(expr ast.Expr, definitions map[string]*ast.TypeSpec) ast.Expr {
+	target := underlying(expr, definitions)
+	array, list := target.(*ast.ArrayType)
+	if list {
+		target = underlying(array.Elt, definitions)
+	}
+	ptr, pointer := target.(*ast.StarExpr)
+	if pointer {
+		target = underlying(ptr.X, definitions)
+	}
+	if id, ok := target.(*ast.Ident); ok && definitions[id.Name] != nil {
+		if _, entity := definitions[id.Name].Type.(*ast.StructType); entity {
+			if pointer {
+				target = &ast.StarExpr{X: id}
+			}
+			if list {
+				target = &ast.ArrayType{Len: array.Len, Elt: target}
+			}
+			return target
+		}
+	}
+	if list {
+		return array
+	}
+	return expr
 }
 
 // parseStruct parses a single struct into a model.Entity. Returns the entity and
 // true if the struct qualifies as an entity (has both UID and DType fields),
 // or a zero Entity and false otherwise. An error is returned if a field
 // violates a structural constraint (e.g., value-element entity slice).
-func parseStruct(name string, st *ast.StructType, structNames map[string]bool, allowValueElement bool) (model.Entity, bool, error) {
+func parseStruct(name string, st *ast.StructType, structNames map[string]bool, definitions map[string]*ast.TypeSpec, allowValueElement bool) (model.Entity, bool, error) {
 	var fields []model.Field
 	hasUID := false
 	hasDType := false
@@ -273,7 +415,8 @@ func parseStruct(name string, st *ast.StructType, structNames map[string]bool, a
 		for _, ident := range f.Names {
 			fieldName := ident.Name
 
-			goType := typeString(f.Type)
+			fieldType := fieldShape(f.Type, definitions)
+			goType := typeString(fieldType)
 			field := model.Field{
 				Name:      fieldName,
 				GoType:    goType,
@@ -386,7 +529,7 @@ func parseStruct(name string, st *ast.StructType, structNames map[string]bool, a
 				field.IsReverse = true
 			}
 
-			if err := checkSliceOfEntityIsPointer(name, fieldName, f.Type, structNames, allowValueElement); err != nil {
+			if err := checkSliceOfEntityIsPointer(name, fieldName, fieldType, structNames, allowValueElement); err != nil {
 				return model.Entity{}, false, err
 			}
 
@@ -437,26 +580,50 @@ func typeString(expr ast.Expr) string {
 	}
 }
 
-// collectImports scans all files in the package and builds a map from package
-// alias (the local name used in qualified types like enums.ResourceType) to the
-// full import path (e.g., "github.com/Istari-digital/.../enums").
-func collectImports(pkg *ast.Package) map[string]string {
-	imports := make(map[string]string)
-	for _, file := range pkg.Files {
-		for _, imp := range file.Imports {
-			path := strings.Trim(imp.Path.Value, `"`)
-			var alias string
-			if imp.Name != nil {
-				alias = imp.Name.Name
-			} else {
-				// Default alias is the last path segment.
-				parts := strings.Split(path, "/")
-				alias = parts[len(parts)-1]
+func (r *typeResolver) collectImports(file *ast.File) (imports, dotTypes map[string]string) {
+	imports = make(map[string]string)
+	dotTypes = make(map[string]string)
+	for _, imp := range file.Imports {
+		path := strings.Trim(imp.Path.Value, "`\"")
+		alias := r.packages[path]
+		if imp.Name != nil {
+			alias = imp.Name.Name
+			if alias == "." {
+				for name := range r.importedTypes(path) {
+					if ast.IsExported(name) {
+						dotTypes[name] = path
+					}
+				}
+				continue
 			}
-			imports[alias] = path
+		} else if alias == "" {
+			// A versioned path such as go-jose/v4 declares a different package name.
+			alias = filepath.Base(path)
+			if pkg, err := r.build.Import(path, "", 0); err == nil && pkg.Name != "" {
+				alias = pkg.Name
+			}
+			r.packages[path] = alias
+		}
+		imports[alias] = path
+	}
+	return imports, dotTypes
+}
+
+func (r *typeResolver) importedTypes(path string) map[string]*ast.TypeSpec {
+	if defs, ok := r.imported[path]; ok {
+		return defs
+	}
+	files := make(map[string]*ast.File)
+	if pkg, err := r.build.Import(path, "", 0); err == nil {
+		for _, name := range append(pkg.GoFiles, pkg.CgoFiles...) {
+			if file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(pkg.Dir, name), nil, parser.SkipObjectResolution); err == nil {
+				files[name] = file
+			}
 		}
 	}
-	return imports
+	_, defs := r.collectTypes(&ast.Package{Files: files})
+	r.imported[path] = defs
+	return defs
 }
 
 // readModulePath reads the go.mod file in or above pkgDir and extracts the
