@@ -172,7 +172,15 @@ func Parse(pkgDir string, opts ...ParseOption) (*model.Package, error) {
 	}
 
 	// First pass: collect all struct names so we can identify edges.
-	structNames, definitions := collectTypes(pkgAST)
+	r := typeResolver{
+		build:    build.Default,
+		packages: make(map[string]string),
+		imported: make(map[string]map[string]ast.Expr),
+		sources:  make(map[ast.Expr]*ast.File),
+	}
+	r.build.Dir = pkgDir
+	structNames, definitions := r.collectTypes(pkgAST)
+	r.imported[""] = definitions
 
 	// Second pass: parse each struct into an Entity.
 	// Sort file names for deterministic entity ordering across runs.
@@ -184,18 +192,10 @@ func Parse(pkgDir string, opts ...ParseOption) (*model.Package, error) {
 
 	var entities []model.Entity
 	imports := make(map[string]string)
-	packages := make(map[string]string)
-	imported := make(map[string]map[string]ast.Expr)
-	resolver := build.Default
-	resolver.Dir = pkgDir
-	byFile := make(map[string]map[string]string)
-	dots := make(map[string]map[string]string)
-	for _, fname := range fileNames {
-		byFile[fname], dots[fname] = collectImports(pkgAST.Files[fname], &resolver, packages, imported)
-		maps.Copy(imports, byFile[fname])
-	}
 	for _, fname := range fileNames {
 		file := pkgAST.Files[fname]
+		fileImports, dots := r.collectImports(file)
+		maps.Copy(imports, fileImports)
 		for _, decl := range file.Decls {
 			genDecl, ok := decl.(*ast.GenDecl)
 			if !ok || genDecl.Tok != token.TYPE {
@@ -227,29 +227,11 @@ func Parse(pkgDir string, opts ...ParseOption) (*model.Package, error) {
 				for i := range entity.Fields {
 					f := &entity.Fields[i]
 					typ := strings.TrimLeft(f.GoType, "*")
-					f.TypeImport = dots[fname][typ]
+					f.TypeImport = dots[typ]
 					if qualifier, name, ok := strings.Cut(typ, "."); ok {
-						typ, f.TypeImport = name, byFile[fname][qualifier]
+						typ, f.TypeImport = name, fileImports[qualifier]
 					}
-					path := f.TypeImport
-					expr := underlying(definitions[typ], definitions)
-					if path == "" && expr != nil {
-						// An alias can refer to an import in a different schema file.
-						source := fset.PositionFor(expr.Pos(), false).Filename
-						if sel, ok := expr.(*ast.SelectorExpr); ok {
-							typ, path = sel.Sel.Name, byFile[source][typeString(sel.X)]
-						} else if id, ok := expr.(*ast.Ident); ok {
-							typ, path = id.Name, dots[source][id.Name]
-						}
-					}
-					if path != "" {
-						defs := importedTypes(&resolver, path, imported)
-						expr = underlying(defs[typ], defs)
-					}
-					switch expr.(type) {
-					case *ast.ArrayType, *ast.MapType:
-						f.IsCollection = true
-					}
+					f.IsCollection = r.isCollection(f.TypeImport, typ)
 				}
 				entities = append(entities, entity)
 			}
@@ -268,7 +250,55 @@ func Parse(pkgDir string, opts ...ParseOption) (*model.Package, error) {
 	}, nil
 }
 
-func collectTypes(pkg *ast.Package) (map[string]bool, map[string]ast.Expr) {
+type typeResolver struct {
+	build    build.Context
+	packages map[string]string
+	imported map[string]map[string]ast.Expr
+	sources  map[ast.Expr]*ast.File
+}
+
+// Follow aliases in their own file scope, including across package boundaries.
+func (r *typeResolver) isCollection(path, name string) bool {
+	seen := make(map[ast.Expr]bool)
+	for {
+		expr := r.importedTypes(path)[name]
+		if expr == nil || seen[expr] {
+			return false
+		}
+		seen[expr] = true
+		file := r.sources[expr]
+		for {
+			ptr, ok := ast.Unparen(expr).(*ast.StarExpr)
+			if !ok {
+				break
+			}
+			expr = ptr.X
+		}
+		switch t := ast.Unparen(expr).(type) {
+		case *ast.ArrayType, *ast.MapType:
+			return true
+		case *ast.Ident:
+			name = t.Name
+			if r.importedTypes(path)[name] == nil && ast.IsExported(name) {
+				_, dots := r.collectImports(file)
+				if dots[name] == "" {
+					return false
+				}
+				path = dots[name]
+			}
+		case *ast.SelectorExpr:
+			imports, _ := r.collectImports(file)
+			name, path = t.Sel.Name, imports[typeString(t.X)]
+			if path == "" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+}
+
+func (r *typeResolver) collectTypes(pkg *ast.Package) (map[string]bool, map[string]ast.Expr) {
 	definitions := make(map[string]ast.Expr)
 	names := make(map[string]bool)
 	for _, file := range pkg.Files {
@@ -283,6 +313,7 @@ func collectTypes(pkg *ast.Package) (map[string]bool, map[string]ast.Expr) {
 					continue
 				}
 				definitions[typeSpec.Name.Name] = typeSpec.Type
+				r.sources[typeSpec.Type] = file
 				if _, ok := typeSpec.Type.(*ast.StructType); ok {
 					if typeSpec.Name.IsExported() {
 						names[typeSpec.Name.Name] = true
@@ -518,16 +549,16 @@ func typeString(expr ast.Expr) string {
 	}
 }
 
-func collectImports(file *ast.File, resolver *build.Context, packages map[string]string, imported map[string]map[string]ast.Expr) (imports, dotTypes map[string]string) {
+func (r *typeResolver) collectImports(file *ast.File) (imports, dotTypes map[string]string) {
 	imports = make(map[string]string)
 	dotTypes = make(map[string]string)
 	for _, imp := range file.Imports {
 		path := strings.Trim(imp.Path.Value, "`\"")
-		alias := packages[path]
+		alias := r.packages[path]
 		if imp.Name != nil {
 			alias = imp.Name.Name
 			if alias == "." {
-				for name := range importedTypes(resolver, path, imported) {
+				for name := range r.importedTypes(path) {
 					if ast.IsExported(name) {
 						dotTypes[name] = path
 					}
@@ -537,30 +568,30 @@ func collectImports(file *ast.File, resolver *build.Context, packages map[string
 		} else if alias == "" {
 			// A versioned path such as go-jose/v4 declares a different package name.
 			alias = filepath.Base(path)
-			if pkg, err := resolver.Import(path, "", 0); err == nil && pkg.Name != "" {
+			if pkg, err := r.build.Import(path, "", 0); err == nil && pkg.Name != "" {
 				alias = pkg.Name
 			}
-			packages[path] = alias
+			r.packages[path] = alias
 		}
 		imports[alias] = path
 	}
 	return imports, dotTypes
 }
 
-func importedTypes(resolver *build.Context, path string, cache map[string]map[string]ast.Expr) map[string]ast.Expr {
-	if defs, ok := cache[path]; ok {
+func (r *typeResolver) importedTypes(path string) map[string]ast.Expr {
+	if defs, ok := r.imported[path]; ok {
 		return defs
 	}
 	files := make(map[string]*ast.File)
-	if pkg, err := resolver.Import(path, "", 0); err == nil {
+	if pkg, err := r.build.Import(path, "", 0); err == nil {
 		for _, name := range append(pkg.GoFiles, pkg.CgoFiles...) {
 			if file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(pkg.Dir, name), nil, parser.SkipObjectResolution); err == nil {
 				files[name] = file
 			}
 		}
 	}
-	_, defs := collectTypes(&ast.Package{Files: files})
-	cache[path] = defs
+	_, defs := r.collectTypes(&ast.Package{Files: files})
+	r.imported[path] = defs
 	return defs
 }
 

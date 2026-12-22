@@ -761,7 +761,7 @@ func TestSchemaPatchTypes(t *testing.T) {
 	if err := os.Mkdir(types, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(types, "types.go"), []byte("package formats\ntype Format string\ntype Labels []string\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(types, "types.go"), []byte("package formats\nimport \"net/url\"\ntype Params = url.Values\ntype Format string\ntype Labels []string\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	src := `package schema
@@ -771,6 +771,7 @@ import "encoding/json"
 import "example.org/schema/v2"
 type FilmPatch struct{}
 type Tags []string
+type Names = *[]string
 type Feature = PatchFilm
 type Ref = *Feature
 type ImportedLabels = formats.Labels
@@ -781,6 +782,8 @@ type Film struct {
 	UID string ` + "`json:\"uid\"`" + `
 	DType []string ` + "`json:\"dgraph.type\"`" + `
 	Tags Tags ` + "`json:\"tags\"`" + `
+	Names Names ` + "`json:\"names\"`" + `
+	Params formats.Params ` + "`json:\"params\"`" + `
 	Labels formats.Labels ` + "`json:\"labels\"`" + `
 	Related Ref ` + "`json:\"related\"`" + `
 	Cast Cast ` + "`json:\"cast\"`" + `
@@ -830,6 +833,7 @@ type PatchFilm struct {
 		!strings.Contains(client, "SetScreening(value *time.Time)") ||
 		!strings.Contains(client, "SetPublished(value Stamp)") || strings.Contains(client, "SetCategories(") ||
 		!strings.Contains(client, "RemoveOriginal(targetUID string)") || !strings.Contains(client, "RemoveVersions(uids ...string)") ||
+		strings.Contains(client, "SetParams(") || strings.Contains(client, "SetNames(") ||
 		strings.Contains(client, "SetLabels(") || !strings.Contains(client, "RemoveRelated(targetUID string)") ||
 		strings.Contains(client, "SetTags(") || strings.Contains(client, "SetCast(") || !strings.Contains(client, "RemoveCast(uids ...string)") ||
 		!strings.Contains(client, "PatchFilmByUID(uid string)") || strings.Contains(client, "SetTagline(") || strings.Contains(client, "type FilmPatch ") {
