@@ -1,37 +1,46 @@
 {{- range .Entities }}
 {{- $E := .Name }}
 
-// {{ $E }}Patch collects changes to one {{ $E }}.
-type {{ $E }}Patch struct {
+// patch{{ $E }} collects changes to one {{ $E }}.
+type patch{{ $E }} struct {
     changes *dgdao.Patch
     conn dgdao.Client
 }
 
 // Patch{{ $E }} starts a standalone mutation that bypasses record hooks and defaults.
-func (c *Client) Patch{{ $E }}(uid string) *{{ $E }}Patch {
-    return &{{ $E }}Patch{changes: dgdao.NewPatch(uid), conn: {{ if $.Wrapper }}c.conn{{ else }}c.DgdaoClient{{ end }}}
+func (c *Client) Patch{{ $E }}(uid string) *patch{{ $E }} {
+    return &patch{{ $E }}{changes: dgdao.NewPatch(uid), conn: {{ if $.Wrapper }}c.conn{{ else }}c.DgdaoClient{{ end }}}
 }
 
-{{ range patchFields .Fields }}
+{{ range .Fields }}
 {{- if .IsEdge }}
-func (p *{{ $E }}Patch) Remove{{ accessorName . }}(targetUID string) *{{ $E }}Patch {
+{{- if .IsSingularEdge }}
+func (p *patch{{ $E }}) Remove{{ .Name }}(targetUID string) *patch{{ $E }} {
     p.changes.DeleteEdge({{ printf "%q" .Predicate }}, targetUID)
     return p
 }
 {{ else }}
-func (p *{{ $E }}Patch) Set{{ accessorName . }}(value {{ .GoType }}) *{{ $E }}Patch {
+func (p *patch{{ $E }}) Remove{{ .Name }}(uids ...string) *patch{{ $E }} {
+    for _, uid := range uids {
+        p.changes.DeleteEdge({{ printf "%q" .Predicate }}, uid)
+    }
+    return p
+}
+{{ end }}
+{{- else }}
+func (p *patch{{ $E }}) Set{{ .Name }}(value {{ .GoType }}) *patch{{ $E }} {
     p.changes.Set({{ printf "%q" .Predicate }}, value)
     return p
 }
 
-func (p *{{ $E }}Patch) Clear{{ accessorName . }}() *{{ $E }}Patch {
+func (p *patch{{ $E }}) Clear{{ .Name }}() *patch{{ $E }} {
     p.changes.DeletePredicate({{ printf "%q" .Predicate }})
     return p
 }
 {{ end }}
 {{- end }}
 // Apply commits the changes together and returns any validation or mutation error.
-func (p *{{ $E }}Patch) Apply(ctx context.Context) error {
+func (p *patch{{ $E }}) Apply(ctx context.Context) error {
     return p.changes.Apply(ctx, p.conn)
 }
 {{ end }}

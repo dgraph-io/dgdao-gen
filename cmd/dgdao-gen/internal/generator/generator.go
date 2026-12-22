@@ -8,6 +8,7 @@ import (
 	"embed"
 	"fmt"
 	"go/format"
+	"go/token"
 	"os"
 	"path/filepath"
 	"sort"
@@ -130,7 +131,6 @@ func Generate(pkg *model.Package, cfg Config) error {
 		"searchPredicate":              searchPredicate,
 		"externalImports":              externalImports,
 		"nonSliceScalarFields":         nonSliceScalarFields,
-		"patchFields":                  patchFields,
 		"privateFields":                privateFields,
 		"privateScalarFields":          privateScalarFields,
 		"privateSingularEdgeFields":    privateSingularEdgeFields,
@@ -880,22 +880,38 @@ func newClientData(pkg *model.Package, name string, wrapper bool) clientData {
 	if !wrapper && len(pkg.Entities) > 0 {
 		g.mg["github.com/dgraph-io/dgdao/typed"] = true
 	}
+	data := clientData{Name: name, Wrapper: wrapper}
 	for _, e := range pkg.Entities {
-		g.addScalarImports(nonSliceScalarFields(patchFields(e.Fields)), pkg.Imports)
+		e.Fields = patchFields(e.Fields, pkg.Imports)
+		g.addScalarImports(nonSliceScalarFields(e.Fields), pkg.Imports)
+		data.Entities = append(data.Entities, e)
 	}
-	return clientData{Name: name, Entities: pkg.Entities, Wrapper: wrapper, Imports: g.block()}
+	data.Imports = g.block()
+	return data
 }
 
 // Patches write forward edges and single JSON scalars only.
-func patchFields(fields []model.Field) []model.Field {
+func patchFields(fields []model.Field, imports map[string]string) []model.Field {
 	var out []model.Field
 	for _, f := range fields {
 		if f.IsUID || f.IsDType || f.IsPrivate || f.IsSkipped || f.Predicate == "-" || strings.HasPrefix(f.Predicate, "~") {
 			continue
 		}
-		typ := strings.TrimLeft(f.GoType, "*")
-		if !f.IsEdge && (strings.HasPrefix(typ, "[") || strings.HasPrefix(typ, "map[") || strings.HasSuffix(typ, ".VectorFloat32") || f.TypeHint == "geo" || f.TypeHint == "float32vector") {
+		if f.IsEdge {
+			out = append(out, f)
 			continue
+		}
+		typ := strings.TrimLeft(f.GoType, "*")
+		if f.TypeHint == "geo" || f.TypeHint == "float32vector" || strings.HasSuffix(typ, ".VectorFloat32") {
+			continue
+		}
+		// The parser describes unsupported expressions with their Go AST type.
+		qualifier, name, qualified := strings.Cut(typ, ".")
+		if !token.IsIdentifier(qualifier) || qualified && (!token.IsIdentifier(name) || imports[qualifier] == "") {
+			continue
+		}
+		if qualified && imports[qualifier] == "time" {
+			f.GoType = strings.Replace(f.GoType, qualifier+".", "time.", 1)
 		}
 		out = append(out, f)
 	}
@@ -930,7 +946,7 @@ func (g *genImports) addEntitySideImports(e model.Entity, imports map[string]str
 
 func (g *genImports) addScalarImports(scalarFields []model.Field, imports map[string]string) {
 	for _, f := range scalarFields {
-		if strings.Contains(f.GoType, "time.") {
+		if strings.HasPrefix(strings.TrimLeft(f.GoType, "[]*"), "time.") {
 			g.std["time"] = true
 		}
 	}

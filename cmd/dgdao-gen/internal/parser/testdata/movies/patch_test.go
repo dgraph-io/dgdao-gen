@@ -38,7 +38,7 @@ func TestAtomicPatch(t *testing.T) {
 	if err := client.Film.Insert(ctx, movies.NewFilmWithRecord(film)); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.PatchFilm(film.UID).SetName("invalid").RemoveDirectors("").Apply(ctx); err == nil {
+	if err := client.PatchFilm(film.UID).SetName("invalid").RemoveDirectors(keep.UID, "").Apply(ctx); err == nil {
 		t.Fatal("accepted an empty target UID")
 	}
 	if err := schema.NewClient(conn).PatchFilm(film.UID).SetName("conflict").ClearName().Apply(ctx); err == nil {

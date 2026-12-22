@@ -752,6 +752,41 @@ type Plain struct {
 	}
 }
 
+func TestSchemaPatchTypes(t *testing.T) {
+	dir := t.TempDir()
+	src := `package schema
+import datetime "time"
+type FilmPatch struct{}
+type Optional[T any] struct{ Value T }
+type Film struct {
+	UID string ` + "`json:\"uid\"`" + `
+	DType []string ` + "`json:\"dgraph.type\"`" + `
+	Premiere datetime.Time ` + "`json:\"premiere\"`" + `
+	Tagline Optional[string] ` + "`json:\"tagline\"`" + `
+}`
+	if err := os.WriteFile(filepath.Join(dir, "film.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := parser.Parse(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := flatConfig(pkg, dir)
+	cfg.NoEntities, cfg.NoCLI = true, true
+	if err := Generate(pkg, cfg); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "client_gen.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := string(data)
+	if strings.Count(client, `"time"`) != 1 || !strings.Contains(client, "SetPremiere(value time.Time)") ||
+		strings.Contains(client, "SetTagline(") || strings.Contains(client, "type FilmPatch ") {
+		t.Fatalf("invalid schema client:\n%s", client)
+	}
+}
+
 func TestGenerate_PatchPredicates(t *testing.T) {
 	pkg, err := parser.Parse(moviesDir(t))
 	if err != nil {
@@ -765,12 +800,12 @@ func TestGenerate_PatchPredicates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`Set("initial_release_date", value)`, `DeletePredicate("initial_release_date")`, `DeleteEdge("genre", targetUID)`} {
+	for _, want := range []string{`Set("initial_release_date", value)`, `DeletePredicate("initial_release_date")`, `DeleteEdge("genre", uid)`} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("missing patch operation %s", want)
 		}
 	}
-	for _, avoid := range []string{"GenrePatch) RemoveFilms", "StudioPatch) SetEmbedding", "StudioPatch) SetTags", "Patch) ClearUID", "Patch) ClearDType"} {
+	for _, avoid := range []string{"patchGenre) RemoveFilms", "patchStudio) SetEmbedding", "patchStudio) SetTags", "patchFilm) ClearUID", "patchFilm) ClearDType"} {
 		if strings.Contains(string(data), avoid) {
 			t.Errorf("unexpected patch method %s", avoid)
 		}
