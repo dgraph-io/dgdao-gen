@@ -185,11 +185,12 @@ func Parse(pkgDir string, opts ...ParseOption) (*model.Package, error) {
 	var entities []model.Entity
 	imports := make(map[string]string)
 	packages := make(map[string]string)
+	imported := make(map[string]map[string]ast.Expr)
 	resolver := build.Default
 	resolver.Dir = pkgDir
 	for _, fname := range fileNames {
 		file := pkgAST.Files[fname]
-		fileImports, dotTypes := collectImports(file, &resolver, packages)
+		fileImports, dotTypes := collectImports(file, &resolver, packages, imported)
 		maps.Copy(imports, fileImports)
 		for _, decl := range file.Decls {
 			genDecl, ok := decl.(*ast.GenDecl)
@@ -219,12 +220,20 @@ func Parse(pkgDir string, opts ...ParseOption) (*model.Package, error) {
 				if err := checkReservedNames(entity.Name, entity.Fields); err != nil {
 					return nil, err
 				}
-				for i, field := range entity.Fields {
-					typ := strings.TrimLeft(field.GoType, "*")
-					if qualifier, _, ok := strings.Cut(typ, "."); ok {
-						entity.Fields[i].TypeImport = fileImports[qualifier]
-					} else {
-						entity.Fields[i].TypeImport = dotTypes[typ]
+				for i := range entity.Fields {
+					f := &entity.Fields[i]
+					typ := strings.TrimLeft(f.GoType, "*")
+					f.TypeImport = dotTypes[typ]
+					if qualifier, name, ok := strings.Cut(typ, "."); ok {
+						typ, f.TypeImport = name, fileImports[qualifier]
+					}
+					defs := definitions
+					if f.TypeImport != "" {
+						defs = importedTypes(&resolver, f.TypeImport, imported)
+					}
+					switch underlying(defs[typ], defs).(type) {
+					case *ast.ArrayType, *ast.MapType:
+						f.IsCollection = true
 					}
 				}
 				entities = append(entities, entity)
@@ -270,18 +279,27 @@ func collectTypes(pkg *ast.Package) (map[string]bool, map[string]ast.Expr) {
 	return names, definitions
 }
 
-// A named slice has the same edge cardinality as its underlying slice.
-func sliceType(expr ast.Expr, definitions map[string]ast.Expr) ast.Expr {
-	current := expr
+func underlying(expr ast.Expr, definitions map[string]ast.Expr) ast.Expr {
 	for range len(definitions) {
-		id, ok := current.(*ast.Ident)
-		if !ok {
+		id, ok := ast.Unparen(expr).(*ast.Ident)
+		if !ok || definitions[id.Name] == nil {
 			break
 		}
-		current = definitions[id.Name]
+		expr = definitions[id.Name]
 	}
-	if array, ok := current.(*ast.ArrayType); ok && array.Len == nil {
-		return array
+	return ast.Unparen(expr)
+}
+
+// Resolve edge shapes without replacing named scalar types in method signatures.
+func fieldShape(expr ast.Expr, definitions map[string]ast.Expr) ast.Expr {
+	switch t := underlying(expr, definitions).(type) {
+	case *ast.StarExpr:
+		return t
+	case *ast.ArrayType:
+		if ptr, ok := underlying(t.Elt, definitions).(*ast.StarExpr); ok {
+			return &ast.ArrayType{Len: t.Len, Elt: ptr}
+		}
+		return t
 	}
 	return expr
 }
@@ -303,7 +321,7 @@ func parseStruct(name string, st *ast.StructType, structNames map[string]bool, d
 		for _, ident := range f.Names {
 			fieldName := ident.Name
 
-			fieldType := sliceType(f.Type, definitions)
+			fieldType := fieldShape(f.Type, definitions)
 			goType := typeString(fieldType)
 			field := model.Field{
 				Name:      fieldName,
@@ -468,7 +486,7 @@ func typeString(expr ast.Expr) string {
 	}
 }
 
-func collectImports(file *ast.File, resolver *build.Context, packages map[string]string) (imports, dotTypes map[string]string) {
+func collectImports(file *ast.File, resolver *build.Context, packages map[string]string, imported map[string]map[string]ast.Expr) (imports, dotTypes map[string]string) {
 	imports = make(map[string]string)
 	dotTypes = make(map[string]string)
 	for _, imp := range file.Imports {
@@ -477,7 +495,11 @@ func collectImports(file *ast.File, resolver *build.Context, packages map[string
 		if imp.Name != nil {
 			alias = imp.Name.Name
 			if alias == "." {
-				collectDotTypes(resolver, path, dotTypes)
+				for name := range importedTypes(resolver, path, imported) {
+					if ast.IsExported(name) {
+						dotTypes[name] = path
+					}
+				}
 				continue
 			}
 		} else if alias == "" {
@@ -493,29 +515,21 @@ func collectImports(file *ast.File, resolver *build.Context, packages map[string
 	return imports, dotTypes
 }
 
-// A dot import brings exported types into the declaring file's scope.
-func collectDotTypes(resolver *build.Context, path string, types map[string]string) {
-	pkg, err := resolver.Import(path, "", 0)
-	if err != nil {
-		return
+func importedTypes(resolver *build.Context, path string, cache map[string]map[string]ast.Expr) map[string]ast.Expr {
+	if defs, ok := cache[path]; ok {
+		return defs
 	}
-	for _, name := range append(pkg.GoFiles, pkg.CgoFiles...) {
-		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(pkg.Dir, name), nil, parser.SkipObjectResolution)
-		if err != nil {
-			continue
-		}
-		for _, decl := range file.Decls {
-			gen, ok := decl.(*ast.GenDecl)
-			if !ok || gen.Tok != token.TYPE {
-				continue
-			}
-			for _, spec := range gen.Specs {
-				if t := spec.(*ast.TypeSpec); t.Name.IsExported() {
-					types[t.Name.Name] = path
-				}
+	files := make(map[string]*ast.File)
+	if pkg, err := resolver.Import(path, "", 0); err == nil {
+		for _, name := range append(pkg.GoFiles, pkg.CgoFiles...) {
+			if file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(pkg.Dir, name), nil, parser.SkipObjectResolution); err == nil {
+				files[name] = file
 			}
 		}
 	}
+	_, defs := collectTypes(&ast.Package{Files: files})
+	cache[path] = defs
+	return defs
 }
 
 // readModulePath reads the go.mod file in or above pkgDir and extracts the

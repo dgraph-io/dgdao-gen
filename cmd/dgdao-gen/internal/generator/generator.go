@@ -922,7 +922,7 @@ func (g *genImports) patchFields(e model.Entity) []model.Field {
 			continue
 		}
 		typ := strings.TrimLeft(f.GoType, "*")
-		if f.TypeHint == "geo" || f.TypeHint == "float32vector" || typ == "VectorFloat32" || strings.HasSuffix(typ, ".VectorFloat32") {
+		if f.IsCollection || f.TypeHint == "geo" || f.TypeHint == "float32vector" || typ == "VectorFloat32" || strings.HasSuffix(typ, ".VectorFloat32") {
 			continue
 		}
 		// The parser describes unsupported expressions with their Go AST type.
