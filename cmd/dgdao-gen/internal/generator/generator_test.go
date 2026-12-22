@@ -777,10 +777,13 @@ type Ref = *Feature
 type ImportedLabels = formats.Labels
 type Stamp = *datetime.Time
 type Cast []Ref
+type List[T any] []T
+type Directors = List[*PatchFilm]
 type Optional[T any] struct{ Value T }
 type Film struct {
 	UID string ` + "`json:\"uid\"`" + `
 	DType []string ` + "`json:\"dgraph.type\"`" + `
+	Directors Directors ` + "`json:\"directors\"`" + `
 	Tags Tags ` + "`json:\"tags\"`" + `
 	Names Names ` + "`json:\"names\"`" + `
 	Params formats.Params ` + "`json:\"params\"`" + `
@@ -835,6 +838,7 @@ type PatchFilm struct {
 		!strings.Contains(client, "RemoveOriginal(targetUID string)") || !strings.Contains(client, "RemoveVersions(uids ...string)") ||
 		strings.Contains(client, "SetParams(") || strings.Contains(client, "SetNames(") ||
 		strings.Contains(client, "SetLabels(") || !strings.Contains(client, "RemoveRelated(targetUID string)") ||
+		strings.Contains(client, "SetDirectors(") || !strings.Contains(client, "RemoveDirectors(uids ...string)") ||
 		strings.Contains(client, "SetTags(") || strings.Contains(client, "SetCast(") || !strings.Contains(client, "RemoveCast(uids ...string)") ||
 		!strings.Contains(client, "PatchFilmByUID(uid string)") || strings.Contains(client, "SetTagline(") || strings.Contains(client, "type FilmPatch ") {
 		t.Fatalf("invalid schema client:\n%s", client)

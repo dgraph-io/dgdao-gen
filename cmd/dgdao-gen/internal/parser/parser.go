@@ -175,7 +175,7 @@ func Parse(pkgDir string, opts ...ParseOption) (*model.Package, error) {
 	r := typeResolver{
 		build:    build.Default,
 		packages: make(map[string]string),
-		imported: make(map[string]map[string]ast.Expr),
+		imported: make(map[string]map[string]*ast.TypeSpec),
 		sources:  make(map[ast.Expr]*ast.File),
 	}
 	r.build.Dir = pkgDir
@@ -253,7 +253,7 @@ func Parse(pkgDir string, opts ...ParseOption) (*model.Package, error) {
 type typeResolver struct {
 	build    build.Context
 	packages map[string]string
-	imported map[string]map[string]ast.Expr
+	imported map[string]map[string]*ast.TypeSpec
 	sources  map[ast.Expr]*ast.File
 }
 
@@ -261,18 +261,25 @@ type typeResolver struct {
 func (r *typeResolver) isCollection(path, name string) bool {
 	seen := make(map[ast.Expr]bool)
 	for {
-		expr := r.importedTypes(path)[name]
-		if expr == nil || seen[expr] {
+		spec := r.importedTypes(path)[name]
+		if spec == nil || seen[spec.Type] {
 			return false
 		}
+		expr := spec.Type
 		seen[expr] = true
 		file := r.sources[expr]
+	unwrap:
 		for {
-			ptr, ok := ast.Unparen(expr).(*ast.StarExpr)
-			if !ok {
-				break
+			switch t := ast.Unparen(expr).(type) {
+			case *ast.StarExpr:
+				expr = t.X
+			case *ast.IndexExpr:
+				expr = t.X
+			case *ast.IndexListExpr:
+				expr = t.X
+			default:
+				break unwrap
 			}
-			expr = ptr.X
 		}
 		switch t := ast.Unparen(expr).(type) {
 		case *ast.ArrayType, *ast.MapType:
@@ -298,8 +305,8 @@ func (r *typeResolver) isCollection(path, name string) bool {
 	}
 }
 
-func (r *typeResolver) collectTypes(pkg *ast.Package) (map[string]bool, map[string]ast.Expr) {
-	definitions := make(map[string]ast.Expr)
+func (r *typeResolver) collectTypes(pkg *ast.Package) (map[string]bool, map[string]*ast.TypeSpec) {
+	definitions := make(map[string]*ast.TypeSpec)
 	names := make(map[string]bool)
 	for _, file := range pkg.Files {
 		for _, decl := range file.Decls {
@@ -312,7 +319,7 @@ func (r *typeResolver) collectTypes(pkg *ast.Package) (map[string]bool, map[stri
 				if !ok {
 					continue
 				}
-				definitions[typeSpec.Name.Name] = typeSpec.Type
+				definitions[typeSpec.Name.Name] = typeSpec
 				r.sources[typeSpec.Type] = file
 				if _, ok := typeSpec.Type.(*ast.StructType); ok {
 					if typeSpec.Name.IsExported() {
@@ -325,22 +332,46 @@ func (r *typeResolver) collectTypes(pkg *ast.Package) (map[string]bool, map[stri
 	return names, definitions
 }
 
-func underlying(expr ast.Expr, definitions map[string]ast.Expr) ast.Expr {
+func underlying(expr ast.Expr, definitions map[string]*ast.TypeSpec) ast.Expr {
 	for range len(definitions) {
 		id, ok := ast.Unparen(expr).(*ast.Ident)
 		if !ok || definitions[id.Name] == nil {
 			break
 		}
-		if _, ok := definitions[id.Name].(*ast.StructType); ok {
+		if _, ok := definitions[id.Name].Type.(*ast.StructType); ok {
 			return id
 		}
-		expr = definitions[id.Name]
+		expr = definitions[id.Name].Type
 	}
-	return ast.Unparen(expr)
+	inst, ok := ast.Unparen(expr).(*ast.IndexExpr)
+	if !ok {
+		return ast.Unparen(expr)
+	}
+	// Instantiate the element of a local generic slice such as List[*Director].
+	base, ok := inst.X.(*ast.Ident)
+	if !ok {
+		return inst
+	}
+	spec := definitions[base.Name]
+	if spec == nil || spec.TypeParams.NumFields() != 1 {
+		return inst
+	}
+	list, ok := spec.Type.(*ast.ArrayType)
+	if !ok || list.Len != nil {
+		return inst
+	}
+	param := spec.TypeParams.List[0].Names[0].Name
+	switch typeString(list.Elt) {
+	case param:
+		return &ast.ArrayType{Elt: inst.Index}
+	case "*" + param:
+		return &ast.ArrayType{Elt: &ast.StarExpr{X: inst.Index}}
+	}
+	return inst
 }
 
 // Resolve edge shapes without replacing named scalar types in method signatures.
-func fieldShape(expr ast.Expr, definitions map[string]ast.Expr) ast.Expr {
+func fieldShape(expr ast.Expr, definitions map[string]*ast.TypeSpec) ast.Expr {
 	target := underlying(expr, definitions)
 	array, list := target.(*ast.ArrayType)
 	if list {
@@ -350,8 +381,8 @@ func fieldShape(expr ast.Expr, definitions map[string]ast.Expr) ast.Expr {
 	if pointer {
 		target = underlying(ptr.X, definitions)
 	}
-	if id, ok := target.(*ast.Ident); ok {
-		if _, entity := definitions[id.Name].(*ast.StructType); entity {
+	if id, ok := target.(*ast.Ident); ok && definitions[id.Name] != nil {
+		if _, entity := definitions[id.Name].Type.(*ast.StructType); entity {
 			if pointer {
 				target = &ast.StarExpr{X: id}
 			}
@@ -371,7 +402,7 @@ func fieldShape(expr ast.Expr, definitions map[string]ast.Expr) ast.Expr {
 // true if the struct qualifies as an entity (has both UID and DType fields),
 // or a zero Entity and false otherwise. An error is returned if a field
 // violates a structural constraint (e.g., value-element entity slice).
-func parseStruct(name string, st *ast.StructType, structNames map[string]bool, definitions map[string]ast.Expr, allowValueElement bool) (model.Entity, bool, error) {
+func parseStruct(name string, st *ast.StructType, structNames map[string]bool, definitions map[string]*ast.TypeSpec, allowValueElement bool) (model.Entity, bool, error) {
 	var fields []model.Field
 	hasUID := false
 	hasDType := false
@@ -578,7 +609,7 @@ func (r *typeResolver) collectImports(file *ast.File) (imports, dotTypes map[str
 	return imports, dotTypes
 }
 
-func (r *typeResolver) importedTypes(path string) map[string]ast.Expr {
+func (r *typeResolver) importedTypes(path string) map[string]*ast.TypeSpec {
 	if defs, ok := r.imported[path]; ok {
 		return defs
 	}
