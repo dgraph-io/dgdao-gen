@@ -4,6 +4,7 @@ package movies
 
 import (
 	"context"
+	"time"
 
 	"github.com/dgraph-io/dgdao"
 	"github.com/dgraph-io/dgo/v250"
@@ -92,4 +93,414 @@ func (c *Client) WithRetry(ctx context.Context, policy dgdao.RetryPolicy, fn fun
 // commit via tx.Commit().
 func (c *Client) NewTxn(ctx context.Context) *dgdao.Txn {
 	return c.conn.NewTxn(ctx)
+}
+
+// ActorPatch collects changes to one Actor.
+type ActorPatch struct {
+	changes *dgdao.Patch
+	conn    dgdao.Client
+}
+
+// PatchActor starts a standalone mutation that bypasses record hooks and defaults.
+func (c *Client) PatchActor(uid string) *ActorPatch {
+	return &ActorPatch{changes: dgdao.NewPatch(uid), conn: c.conn}
+}
+
+func (p *ActorPatch) SetName(value string) *ActorPatch {
+	p.changes.Set("name", value)
+	return p
+}
+
+func (p *ActorPatch) ClearName() *ActorPatch {
+	p.changes.DeletePredicate("name")
+	return p
+}
+
+func (p *ActorPatch) RemoveFilms(targetUID string) *ActorPatch {
+	p.changes.DeleteEdge("actor.film", targetUID)
+	return p
+}
+
+// Apply commits the changes together and returns any validation or mutation error.
+func (p *ActorPatch) Apply(ctx context.Context) error {
+	return p.changes.Apply(ctx, p.conn)
+}
+
+// ContentRatingPatch collects changes to one ContentRating.
+type ContentRatingPatch struct {
+	changes *dgdao.Patch
+	conn    dgdao.Client
+}
+
+// PatchContentRating starts a standalone mutation that bypasses record hooks and defaults.
+func (c *Client) PatchContentRating(uid string) *ContentRatingPatch {
+	return &ContentRatingPatch{changes: dgdao.NewPatch(uid), conn: c.conn}
+}
+
+func (p *ContentRatingPatch) SetName(value string) *ContentRatingPatch {
+	p.changes.Set("name", value)
+	return p
+}
+
+func (p *ContentRatingPatch) ClearName() *ContentRatingPatch {
+	p.changes.DeletePredicate("name")
+	return p
+}
+
+// Apply commits the changes together and returns any validation or mutation error.
+func (p *ContentRatingPatch) Apply(ctx context.Context) error {
+	return p.changes.Apply(ctx, p.conn)
+}
+
+// CountryPatch collects changes to one Country.
+type CountryPatch struct {
+	changes *dgdao.Patch
+	conn    dgdao.Client
+}
+
+// PatchCountry starts a standalone mutation that bypasses record hooks and defaults.
+func (c *Client) PatchCountry(uid string) *CountryPatch {
+	return &CountryPatch{changes: dgdao.NewPatch(uid), conn: c.conn}
+}
+
+func (p *CountryPatch) SetName(value string) *CountryPatch {
+	p.changes.Set("name", value)
+	return p
+}
+
+func (p *CountryPatch) ClearName() *CountryPatch {
+	p.changes.DeletePredicate("name")
+	return p
+}
+
+// Apply commits the changes together and returns any validation or mutation error.
+func (p *CountryPatch) Apply(ctx context.Context) error {
+	return p.changes.Apply(ctx, p.conn)
+}
+
+// DirectorPatch collects changes to one Director.
+type DirectorPatch struct {
+	changes *dgdao.Patch
+	conn    dgdao.Client
+}
+
+// PatchDirector starts a standalone mutation that bypasses record hooks and defaults.
+func (c *Client) PatchDirector(uid string) *DirectorPatch {
+	return &DirectorPatch{changes: dgdao.NewPatch(uid), conn: c.conn}
+}
+
+func (p *DirectorPatch) SetName(value string) *DirectorPatch {
+	p.changes.Set("name", value)
+	return p
+}
+
+func (p *DirectorPatch) ClearName() *DirectorPatch {
+	p.changes.DeletePredicate("name")
+	return p
+}
+
+func (p *DirectorPatch) RemoveFilms(targetUID string) *DirectorPatch {
+	p.changes.DeleteEdge("director.film", targetUID)
+	return p
+}
+
+// Apply commits the changes together and returns any validation or mutation error.
+func (p *DirectorPatch) Apply(ctx context.Context) error {
+	return p.changes.Apply(ctx, p.conn)
+}
+
+// FilmPatch collects changes to one Film.
+type FilmPatch struct {
+	changes *dgdao.Patch
+	conn    dgdao.Client
+}
+
+// PatchFilm starts a standalone mutation that bypasses record hooks and defaults.
+func (c *Client) PatchFilm(uid string) *FilmPatch {
+	return &FilmPatch{changes: dgdao.NewPatch(uid), conn: c.conn}
+}
+
+func (p *FilmPatch) SetName(value string) *FilmPatch {
+	p.changes.Set("name", value)
+	return p
+}
+
+func (p *FilmPatch) ClearName() *FilmPatch {
+	p.changes.DeletePredicate("name")
+	return p
+}
+
+func (p *FilmPatch) SetInitialReleaseDate(value time.Time) *FilmPatch {
+	p.changes.Set("initial_release_date", value)
+	return p
+}
+
+func (p *FilmPatch) ClearInitialReleaseDate() *FilmPatch {
+	p.changes.DeletePredicate("initial_release_date")
+	return p
+}
+
+func (p *FilmPatch) SetTagline(value string) *FilmPatch {
+	p.changes.Set("tagline", value)
+	return p
+}
+
+func (p *FilmPatch) ClearTagline() *FilmPatch {
+	p.changes.DeletePredicate("tagline")
+	return p
+}
+
+func (p *FilmPatch) RemoveGenres(targetUID string) *FilmPatch {
+	p.changes.DeleteEdge("genre", targetUID)
+	return p
+}
+
+func (p *FilmPatch) RemoveCountries(targetUID string) *FilmPatch {
+	p.changes.DeleteEdge("country", targetUID)
+	return p
+}
+
+func (p *FilmPatch) RemoveRatings(targetUID string) *FilmPatch {
+	p.changes.DeleteEdge("rating", targetUID)
+	return p
+}
+
+func (p *FilmPatch) RemoveContentRatings(targetUID string) *FilmPatch {
+	p.changes.DeleteEdge("rated", targetUID)
+	return p
+}
+
+func (p *FilmPatch) RemoveStarring(targetUID string) *FilmPatch {
+	p.changes.DeleteEdge("starring", targetUID)
+	return p
+}
+
+func (p *FilmPatch) RemoveDirectors(targetUID string) *FilmPatch {
+	p.changes.DeleteEdge("directors", targetUID)
+	return p
+}
+
+// Apply commits the changes together and returns any validation or mutation error.
+func (p *FilmPatch) Apply(ctx context.Context) error {
+	return p.changes.Apply(ctx, p.conn)
+}
+
+// GenrePatch collects changes to one Genre.
+type GenrePatch struct {
+	changes *dgdao.Patch
+	conn    dgdao.Client
+}
+
+// PatchGenre starts a standalone mutation that bypasses record hooks and defaults.
+func (c *Client) PatchGenre(uid string) *GenrePatch {
+	return &GenrePatch{changes: dgdao.NewPatch(uid), conn: c.conn}
+}
+
+func (p *GenrePatch) SetName(value string) *GenrePatch {
+	p.changes.Set("name", value)
+	return p
+}
+
+func (p *GenrePatch) ClearName() *GenrePatch {
+	p.changes.DeletePredicate("name")
+	return p
+}
+
+// Apply commits the changes together and returns any validation or mutation error.
+func (p *GenrePatch) Apply(ctx context.Context) error {
+	return p.changes.Apply(ctx, p.conn)
+}
+
+// LocationPatch collects changes to one Location.
+type LocationPatch struct {
+	changes *dgdao.Patch
+	conn    dgdao.Client
+}
+
+// PatchLocation starts a standalone mutation that bypasses record hooks and defaults.
+func (c *Client) PatchLocation(uid string) *LocationPatch {
+	return &LocationPatch{changes: dgdao.NewPatch(uid), conn: c.conn}
+}
+
+func (p *LocationPatch) SetName(value string) *LocationPatch {
+	p.changes.Set("name", value)
+	return p
+}
+
+func (p *LocationPatch) ClearName() *LocationPatch {
+	p.changes.DeletePredicate("name")
+	return p
+}
+
+func (p *LocationPatch) SetEmail(value string) *LocationPatch {
+	p.changes.Set("email", value)
+	return p
+}
+
+func (p *LocationPatch) ClearEmail() *LocationPatch {
+	p.changes.DeletePredicate("email")
+	return p
+}
+
+// Apply commits the changes together and returns any validation or mutation error.
+func (p *LocationPatch) Apply(ctx context.Context) error {
+	return p.changes.Apply(ctx, p.conn)
+}
+
+// PerformancePatch collects changes to one Performance.
+type PerformancePatch struct {
+	changes *dgdao.Patch
+	conn    dgdao.Client
+}
+
+// PatchPerformance starts a standalone mutation that bypasses record hooks and defaults.
+func (c *Client) PatchPerformance(uid string) *PerformancePatch {
+	return &PerformancePatch{changes: dgdao.NewPatch(uid), conn: c.conn}
+}
+
+func (p *PerformancePatch) SetCharacterNote(value string) *PerformancePatch {
+	p.changes.Set("performance.character_note", value)
+	return p
+}
+
+func (p *PerformancePatch) ClearCharacterNote() *PerformancePatch {
+	p.changes.DeletePredicate("performance.character_note")
+	return p
+}
+
+// Apply commits the changes together and returns any validation or mutation error.
+func (p *PerformancePatch) Apply(ctx context.Context) error {
+	return p.changes.Apply(ctx, p.conn)
+}
+
+// RatingPatch collects changes to one Rating.
+type RatingPatch struct {
+	changes *dgdao.Patch
+	conn    dgdao.Client
+}
+
+// PatchRating starts a standalone mutation that bypasses record hooks and defaults.
+func (c *Client) PatchRating(uid string) *RatingPatch {
+	return &RatingPatch{changes: dgdao.NewPatch(uid), conn: c.conn}
+}
+
+func (p *RatingPatch) SetName(value string) *RatingPatch {
+	p.changes.Set("name", value)
+	return p
+}
+
+func (p *RatingPatch) ClearName() *RatingPatch {
+	p.changes.DeletePredicate("name")
+	return p
+}
+
+// Apply commits the changes together and returns any validation or mutation error.
+func (p *RatingPatch) Apply(ctx context.Context) error {
+	return p.changes.Apply(ctx, p.conn)
+}
+
+// StudioPatch collects changes to one Studio.
+type StudioPatch struct {
+	changes *dgdao.Patch
+	conn    dgdao.Client
+}
+
+// PatchStudio starts a standalone mutation that bypasses record hooks and defaults.
+func (c *Client) PatchStudio(uid string) *StudioPatch {
+	return &StudioPatch{changes: dgdao.NewPatch(uid), conn: c.conn}
+}
+
+func (p *StudioPatch) SetName(value string) *StudioPatch {
+	p.changes.Set("name", value)
+	return p
+}
+
+func (p *StudioPatch) ClearName() *StudioPatch {
+	p.changes.DeletePredicate("name")
+	return p
+}
+
+func (p *StudioPatch) RemoveFounder(targetUID string) *StudioPatch {
+	p.changes.DeleteEdge("founder", targetUID)
+	return p
+}
+
+func (p *StudioPatch) RemoveHeadquarters(targetUID string) *StudioPatch {
+	p.changes.DeleteEdge("headquarters", targetUID)
+	return p
+}
+
+func (p *StudioPatch) RemoveCurrentHead(targetUID string) *StudioPatch {
+	p.changes.DeleteEdge("currentHead", targetUID)
+	return p
+}
+
+func (p *StudioPatch) RemoveCeo(targetUID string) *StudioPatch {
+	p.changes.DeleteEdge("ceo", targetUID)
+	return p
+}
+
+func (p *StudioPatch) RemoveHomeBase(targetUID string) *StudioPatch {
+	p.changes.DeleteEdge("homeBase", targetUID)
+	return p
+}
+
+func (p *StudioPatch) RemoveParentCompany(targetUID string) *StudioPatch {
+	p.changes.DeleteEdge("parentCompany", targetUID)
+	return p
+}
+
+func (p *StudioPatch) RemoveFilms(targetUID string) *StudioPatch {
+	p.changes.DeleteEdge("films", targetUID)
+	return p
+}
+
+func (p *StudioPatch) RemoveAdvisors(targetUID string) *StudioPatch {
+	p.changes.DeleteEdge("advisors", targetUID)
+	return p
+}
+
+func (p *StudioPatch) SetYearFounded(value int) *StudioPatch {
+	p.changes.Set("yearFounded", value)
+	return p
+}
+
+func (p *StudioPatch) ClearYearFounded() *StudioPatch {
+	p.changes.DeletePredicate("yearFounded")
+	return p
+}
+
+func (p *StudioPatch) SetRevenue(value float64) *StudioPatch {
+	p.changes.Set("revenue", value)
+	return p
+}
+
+func (p *StudioPatch) ClearRevenue() *StudioPatch {
+	p.changes.DeletePredicate("revenue")
+	return p
+}
+
+func (p *StudioPatch) SetActive(value bool) *StudioPatch {
+	p.changes.Set("active", value)
+	return p
+}
+
+func (p *StudioPatch) ClearActive() *StudioPatch {
+	p.changes.DeletePredicate("active")
+	return p
+}
+
+func (p *StudioPatch) SetCreatedAt(value time.Time) *StudioPatch {
+	p.changes.Set("createdAt", value)
+	return p
+}
+
+func (p *StudioPatch) ClearCreatedAt() *StudioPatch {
+	p.changes.DeletePredicate("createdAt")
+	return p
+}
+
+// Apply commits the changes together and returns any validation or mutation error.
+func (p *StudioPatch) Apply(ctx context.Context) error {
+	return p.changes.Apply(ctx, p.conn)
 }

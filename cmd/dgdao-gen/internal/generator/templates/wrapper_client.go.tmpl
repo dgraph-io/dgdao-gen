@@ -1,11 +1,6 @@
-package {{ .EntityPackageName }}
+package {{ .Name }}
 
-import (
-	"context"
-
-	"github.com/dgraph-io/dgo/v250"
-	"github.com/dgraph-io/dgdao"
-)
+{{ .Imports }}
 
 // Client is a top-level wrapper-side client. It holds a dgdao.Client
 // connection and exposes per-entity wrapper sub-clients that all share it.
@@ -77,3 +72,5 @@ func (c *Client) WithRetry(ctx context.Context, policy dgdao.RetryPolicy, fn fun
 func (c *Client) NewTxn(ctx context.Context) *dgdao.Txn {
 	return c.conn.NewTxn(ctx)
 }
+
+{{ template "patch.go.tmpl" . }}

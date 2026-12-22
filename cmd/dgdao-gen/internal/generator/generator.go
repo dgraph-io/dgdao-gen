@@ -130,6 +130,7 @@ func Generate(pkg *model.Package, cfg Config) error {
 		"searchPredicate":              searchPredicate,
 		"externalImports":              externalImports,
 		"nonSliceScalarFields":         nonSliceScalarFields,
+		"patchFields":                  patchFields,
 		"privateFields":                privateFields,
 		"privateScalarFields":          privateScalarFields,
 		"privateSingularEdgeFields":    privateSingularEdgeFields,
@@ -221,13 +222,7 @@ func Generate(pkg *model.Package, cfg Config) error {
 
 	// 2. schema_client.go.tmpl → client_gen.go (SchemaClientDir, gated by NoSchemaClients)
 	if !cfg.NoSchemaClients {
-		schemaClientData := struct {
-			Name     string
-			Entities []model.Entity
-		}{
-			Name:     schemaClientPkg,
-			Entities: pkg.Entities,
-		}
+		schemaClientData := newClientData(pkg, schemaClientPkg, false)
 		if err := executeAndWrite(tmpl, "schema_client.go.tmpl", schemaClientData, filepath.Join(cfg.SchemaClientDir, "client_gen.go")); err != nil {
 			return err
 		}
@@ -235,17 +230,7 @@ func Generate(pkg *model.Package, cfg Config) error {
 
 	// 3. wrapper_client.go.tmpl → client_gen.go (EntityClientDir, gated by NoEntities || NoEntityClients)
 	if !cfg.NoEntities && !cfg.NoEntityClients {
-		wrapperClientData := struct {
-			EntityPackageName string
-			SchemaAlias       string
-			SchemaImportPath  string
-			Entities          []model.Entity
-		}{
-			EntityPackageName: entityClientPkg,
-			SchemaAlias:       schemaAlias,
-			SchemaImportPath:  schemaImportPath,
-			Entities:          pkg.Entities,
-		}
+		wrapperClientData := newClientData(pkg, entityClientPkg, true)
 		if err := executeAndWrite(tmpl, "wrapper_client.go.tmpl", wrapperClientData, filepath.Join(cfg.EntityClientDir, "client_gen.go")); err != nil {
 			return err
 		}
@@ -880,6 +865,43 @@ func newGenImports() *genImports {
 	}
 }
 
+type clientData struct {
+	Name     string
+	Entities []model.Entity
+	Wrapper  bool
+	Imports  string
+}
+
+func newClientData(pkg *model.Package, name string, wrapper bool) clientData {
+	g := newGenImports()
+	g.std["context"] = true
+	g.mg["github.com/dgraph-io/dgo/v250"] = true
+	g.mg["github.com/dgraph-io/dgdao"] = true
+	if !wrapper && len(pkg.Entities) > 0 {
+		g.mg["github.com/dgraph-io/dgdao/typed"] = true
+	}
+	for _, e := range pkg.Entities {
+		g.addScalarImports(nonSliceScalarFields(patchFields(e.Fields)), pkg.Imports)
+	}
+	return clientData{Name: name, Entities: pkg.Entities, Wrapper: wrapper, Imports: g.block()}
+}
+
+// Patches write forward edges and single JSON scalars only.
+func patchFields(fields []model.Field) []model.Field {
+	var out []model.Field
+	for _, f := range fields {
+		if f.IsUID || f.IsDType || f.IsPrivate || f.IsSkipped || f.Predicate == "-" || strings.HasPrefix(f.Predicate, "~") {
+			continue
+		}
+		typ := strings.TrimLeft(f.GoType, "*")
+		if !f.IsEdge && (strings.HasPrefix(typ, "[") || strings.HasPrefix(typ, "map[") || strings.HasSuffix(typ, ".VectorFloat32") || f.TypeHint == "geo" || f.TypeHint == "float32vector") {
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
 // addEntitySideImports adds the imports needed by the entity, accessors, and
 // options fragments for e. The conditions mirror the guards the templates
 // previously carried inline ($needsIter/$needsSlices/$needsTime/$extImports).
@@ -903,6 +925,10 @@ func (g *genImports) addEntitySideImports(e model.Entity, imports map[string]str
 	}
 	// time + external imports over all non-edge scalar fields (non-slice ∪ slice).
 	scalarFields := append(append([]model.Field{}, nonSliceScalarFields(e.Fields)...), sliceFields...)
+	g.addScalarImports(scalarFields, imports)
+}
+
+func (g *genImports) addScalarImports(scalarFields []model.Field, imports map[string]string) {
 	for _, f := range scalarFields {
 		if strings.Contains(f.GoType, "time.") {
 			g.std["time"] = true

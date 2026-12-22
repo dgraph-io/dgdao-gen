@@ -752,6 +752,31 @@ type Plain struct {
 	}
 }
 
+func TestGenerate_PatchPredicates(t *testing.T) {
+	pkg, err := parser.Parse(moviesDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := Generate(pkg, flatConfig(pkg, dir)); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "client_gen.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`Set("initial_release_date", value)`, `DeletePredicate("initial_release_date")`, `DeleteEdge("genre", targetUID)`} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("missing patch operation %s", want)
+		}
+	}
+	for _, avoid := range []string{"GenrePatch) RemoveFilms", "StudioPatch) SetEmbedding", "StudioPatch) SetTags", "Patch) ClearUID", "Patch) ClearDType"} {
+		if strings.Contains(string(data), avoid) {
+			t.Errorf("unexpected patch method %s", avoid)
+		}
+	}
+}
+
 func TestGenerate_EmitsSchemaClientFactory(t *testing.T) {
 	srcDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(srcDir, "go.mod"), []byte("module example.com/test\n\ngo 1.25\n"), 0o644); err != nil {

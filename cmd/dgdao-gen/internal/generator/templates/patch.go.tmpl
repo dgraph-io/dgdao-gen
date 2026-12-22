@@ -1,0 +1,37 @@
+{{- range .Entities }}
+{{- $E := .Name }}
+
+// {{ $E }}Patch collects changes to one {{ $E }}.
+type {{ $E }}Patch struct {
+    changes *dgdao.Patch
+    conn dgdao.Client
+}
+
+// Patch{{ $E }} starts a standalone mutation that bypasses record hooks and defaults.
+func (c *Client) Patch{{ $E }}(uid string) *{{ $E }}Patch {
+    return &{{ $E }}Patch{changes: dgdao.NewPatch(uid), conn: {{ if $.Wrapper }}c.conn{{ else }}c.DgdaoClient{{ end }}}
+}
+
+{{ range patchFields .Fields }}
+{{- if .IsEdge }}
+func (p *{{ $E }}Patch) Remove{{ accessorName . }}(targetUID string) *{{ $E }}Patch {
+    p.changes.DeleteEdge({{ printf "%q" .Predicate }}, targetUID)
+    return p
+}
+{{ else }}
+func (p *{{ $E }}Patch) Set{{ accessorName . }}(value {{ .GoType }}) *{{ $E }}Patch {
+    p.changes.Set({{ printf "%q" .Predicate }}, value)
+    return p
+}
+
+func (p *{{ $E }}Patch) Clear{{ accessorName . }}() *{{ $E }}Patch {
+    p.changes.DeletePredicate({{ printf "%q" .Predicate }})
+    return p
+}
+{{ end }}
+{{- end }}
+// Apply commits the changes together and returns any validation or mutation error.
+func (p *{{ $E }}Patch) Apply(ctx context.Context) error {
+    return p.changes.Apply(ctx, p.conn)
+}
+{{ end }}
