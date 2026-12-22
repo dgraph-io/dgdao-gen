@@ -18,12 +18,11 @@ type Package struct {
 
 // Entity represents a single Dgraph type derived from a Go struct.
 type Entity struct {
-	Imports         map[string]string // File-local aliases for fields used in aggregate clients.
-	Name            string            // Go struct name, e.g. "Film"
-	Fields          []Field           // All mapped fields from the struct (exported and private, excluding skipped)
-	Searchable      bool              // True if the entity has a string field with index=fulltext
-	SearchField     string            // Name of the field with fulltext index (empty if not searchable)
-	SearchPredicate string            // Predicate name (json tag value) of the SearchField, empty if Searchable is false.
+	Name            string  // Go struct name, e.g. "Film"
+	Fields          []Field // All mapped fields from the struct (exported and private, excluding skipped)
+	Searchable      bool    // True if the entity has a string field with index=fulltext
+	SearchField     string  // Name of the field with fulltext index (empty if not searchable)
+	SearchPredicate string  // Predicate name (json tag value) of the SearchField, empty if Searchable is false.
 
 	// FulltextPredicates lists the Dgraph predicate names of every string
 	// field tagged with a "fulltext" index, in struct declaration order.
@@ -35,6 +34,7 @@ type Entity struct {
 
 // Field represents a single mapped field within an entity struct.
 type Field struct {
+	TypeImport string   // Import path for this field type, resolved in its declaring file.
 	Name       string   // Go field name, e.g. "InitialReleaseDate" or "name"
 	GoType     string   // Go type as string, e.g. "time.Time", "string", "[]Genre", "*Director"
 	JSONTag    string   // Value from the json struct tag, e.g. "initialReleaseDate"

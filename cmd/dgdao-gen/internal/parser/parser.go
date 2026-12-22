@@ -189,7 +189,7 @@ func Parse(pkgDir string, opts ...ParseOption) (*model.Package, error) {
 	resolver.Dir = pkgDir
 	for _, fname := range fileNames {
 		file := pkgAST.Files[fname]
-		fileImports := collectImports(file, &resolver, packages)
+		fileImports, dotTypes := collectImports(file, &resolver, packages)
 		maps.Copy(imports, fileImports)
 		for _, decl := range file.Decls {
 			genDecl, ok := decl.(*ast.GenDecl)
@@ -219,7 +219,14 @@ func Parse(pkgDir string, opts ...ParseOption) (*model.Package, error) {
 				if err := checkReservedNames(entity.Name, entity.Fields); err != nil {
 					return nil, err
 				}
-				entity.Imports = fileImports
+				for i, field := range entity.Fields {
+					typ := strings.TrimLeft(field.GoType, "*")
+					if qualifier, _, ok := strings.Cut(typ, "."); ok {
+						entity.Fields[i].TypeImport = fileImports[qualifier]
+					} else {
+						entity.Fields[i].TypeImport = dotTypes[typ]
+					}
+				}
 				entities = append(entities, entity)
 			}
 		}
@@ -443,13 +450,18 @@ func typeString(expr ast.Expr) string {
 	}
 }
 
-func collectImports(file *ast.File, resolver *build.Context, packages map[string]string) map[string]string {
-	imports := make(map[string]string)
+func collectImports(file *ast.File, resolver *build.Context, packages map[string]string) (imports, dotTypes map[string]string) {
+	imports = make(map[string]string)
+	dotTypes = make(map[string]string)
 	for _, imp := range file.Imports {
 		path := strings.Trim(imp.Path.Value, "`\"")
 		alias := packages[path]
 		if imp.Name != nil {
 			alias = imp.Name.Name
+			if alias == "." {
+				collectDotTypes(resolver, path, dotTypes)
+				continue
+			}
 		} else if alias == "" {
 			// A versioned path such as go-jose/v4 declares a different package name.
 			alias = filepath.Base(path)
@@ -460,7 +472,32 @@ func collectImports(file *ast.File, resolver *build.Context, packages map[string
 		}
 		imports[alias] = path
 	}
-	return imports
+	return imports, dotTypes
+}
+
+// A dot import brings exported types into the declaring file's scope.
+func collectDotTypes(resolver *build.Context, path string, types map[string]string) {
+	pkg, err := resolver.Import(path, "", 0)
+	if err != nil {
+		return
+	}
+	for _, name := range append(pkg.GoFiles, pkg.CgoFiles...) {
+		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(pkg.Dir, name), nil, parser.SkipObjectResolution)
+		if err != nil {
+			continue
+		}
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.TYPE {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				if t := spec.(*ast.TypeSpec); t.Name.IsExported() {
+					types[t.Name.Name] = path
+				}
+			}
+		}
+	}
 }
 
 // readModulePath reads the go.mod file in or above pkgDir and extracts the

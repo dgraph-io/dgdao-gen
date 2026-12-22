@@ -922,13 +922,14 @@ func (g *genImports) patchFields(e model.Entity) []model.Field {
 		if !token.IsIdentifier(qualifier) {
 			continue
 		}
-		if qualified {
-			path := e.Imports[qualifier]
-			if path == "" || !token.IsIdentifier(name) {
-				continue
+		if qualified && (f.TypeImport == "" || !token.IsIdentifier(name)) {
+			continue
+		}
+		if f.TypeImport != "" {
+			if !qualified {
+				name = typ
 			}
-			alias := g.patchAlias(path)
-			f.GoType = strings.Replace(f.GoType, qualifier+".", alias+".", 1)
+			f.GoType = strings.TrimSuffix(f.GoType, typ) + g.patchAlias(f.TypeImport) + "." + name
 		}
 		out = append(out, f)
 	}
