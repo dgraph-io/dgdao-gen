@@ -188,10 +188,14 @@ func Parse(pkgDir string, opts ...ParseOption) (*model.Package, error) {
 	imported := make(map[string]map[string]ast.Expr)
 	resolver := build.Default
 	resolver.Dir = pkgDir
+	byFile := make(map[string]map[string]string)
+	dots := make(map[string]map[string]string)
+	for _, fname := range fileNames {
+		byFile[fname], dots[fname] = collectImports(pkgAST.Files[fname], &resolver, packages, imported)
+		maps.Copy(imports, byFile[fname])
+	}
 	for _, fname := range fileNames {
 		file := pkgAST.Files[fname]
-		fileImports, dotTypes := collectImports(file, &resolver, packages, imported)
-		maps.Copy(imports, fileImports)
 		for _, decl := range file.Decls {
 			genDecl, ok := decl.(*ast.GenDecl)
 			if !ok || genDecl.Tok != token.TYPE {
@@ -223,15 +227,26 @@ func Parse(pkgDir string, opts ...ParseOption) (*model.Package, error) {
 				for i := range entity.Fields {
 					f := &entity.Fields[i]
 					typ := strings.TrimLeft(f.GoType, "*")
-					f.TypeImport = dotTypes[typ]
+					f.TypeImport = dots[fname][typ]
 					if qualifier, name, ok := strings.Cut(typ, "."); ok {
-						typ, f.TypeImport = name, fileImports[qualifier]
+						typ, f.TypeImport = name, byFile[fname][qualifier]
 					}
-					defs := definitions
-					if f.TypeImport != "" {
-						defs = importedTypes(&resolver, f.TypeImport, imported)
+					path := f.TypeImport
+					expr := underlying(definitions[typ], definitions)
+					if path == "" && expr != nil {
+						// An alias can refer to an import in a different schema file.
+						source := fset.PositionFor(expr.Pos(), false).Filename
+						if sel, ok := expr.(*ast.SelectorExpr); ok {
+							typ, path = sel.Sel.Name, byFile[source][typeString(sel.X)]
+						} else if id, ok := expr.(*ast.Ident); ok {
+							typ, path = id.Name, dots[source][id.Name]
+						}
 					}
-					switch underlying(defs[typ], defs).(type) {
+					if path != "" {
+						defs := importedTypes(&resolver, path, imported)
+						expr = underlying(defs[typ], defs)
+					}
+					switch expr.(type) {
 					case *ast.ArrayType, *ast.MapType:
 						f.IsCollection = true
 					}
@@ -285,6 +300,9 @@ func underlying(expr ast.Expr, definitions map[string]ast.Expr) ast.Expr {
 		if !ok || definitions[id.Name] == nil {
 			break
 		}
+		if _, ok := definitions[id.Name].(*ast.StructType); ok {
+			return id
+		}
 		expr = definitions[id.Name]
 	}
 	return ast.Unparen(expr)
@@ -292,14 +310,28 @@ func underlying(expr ast.Expr, definitions map[string]ast.Expr) ast.Expr {
 
 // Resolve edge shapes without replacing named scalar types in method signatures.
 func fieldShape(expr ast.Expr, definitions map[string]ast.Expr) ast.Expr {
-	switch t := underlying(expr, definitions).(type) {
-	case *ast.StarExpr:
-		return t
-	case *ast.ArrayType:
-		if ptr, ok := underlying(t.Elt, definitions).(*ast.StarExpr); ok {
-			return &ast.ArrayType{Len: t.Len, Elt: ptr}
+	target := underlying(expr, definitions)
+	array, list := target.(*ast.ArrayType)
+	if list {
+		target = underlying(array.Elt, definitions)
+	}
+	ptr, pointer := target.(*ast.StarExpr)
+	if pointer {
+		target = underlying(ptr.X, definitions)
+	}
+	if id, ok := target.(*ast.Ident); ok {
+		if _, entity := definitions[id.Name].(*ast.StructType); entity {
+			if pointer {
+				target = &ast.StarExpr{X: id}
+			}
+			if list {
+				target = &ast.ArrayType{Len: array.Len, Elt: target}
+			}
+			return target
 		}
-		return t
+	}
+	if list {
+		return array
 	}
 	return expr
 }

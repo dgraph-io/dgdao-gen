@@ -771,7 +771,10 @@ import "encoding/json"
 import "example.org/schema/v2"
 type FilmPatch struct{}
 type Tags []string
-type Ref = *PatchFilm
+type Feature = PatchFilm
+type Ref = *Feature
+type ImportedLabels = formats.Labels
+type Stamp = *datetime.Time
 type Cast []Ref
 type Optional[T any] struct{ Value T }
 type Film struct {
@@ -794,6 +797,10 @@ type Film struct {
 import j "encoding/json"
 import . "time"
 type PatchFilm struct {
+    Published Stamp ` + "`json:\"published\"`" + `
+    Categories ImportedLabels ` + "`json:\"categories\"`" + `
+    Original *Feature ` + "`json:\"original\"`" + `
+    Versions []*Feature ` + "`json:\"versions\"`" + `
 	UID string ` + "`json:\"uid\"`" + `
 	DType []string ` + "`json:\"dgraph.type\"`" + `
 	Screening *Time ` + "`json:\"screening\"`" + `
@@ -821,6 +828,8 @@ type PatchFilm struct {
 		strings.Count(client, `"encoding/json"`) != 1 || strings.Count(client, "SetRating(value scalar1.Number)") != 2 ||
 		!strings.Contains(client, "SetFormat(value scalar2.Format)") || !strings.Contains(client, "ClearFormat()") ||
 		!strings.Contains(client, "SetScreening(value *time.Time)") ||
+		!strings.Contains(client, "SetPublished(value Stamp)") || strings.Contains(client, "SetCategories(") ||
+		!strings.Contains(client, "RemoveOriginal(targetUID string)") || !strings.Contains(client, "RemoveVersions(uids ...string)") ||
 		strings.Contains(client, "SetLabels(") || !strings.Contains(client, "RemoveRelated(targetUID string)") ||
 		strings.Contains(client, "SetTags(") || strings.Contains(client, "SetCast(") || !strings.Contains(client, "RemoveCast(uids ...string)") ||
 		!strings.Contains(client, "PatchFilmByUID(uid string)") || strings.Contains(client, "SetTagline(") || strings.Contains(client, "type FilmPatch ") {
