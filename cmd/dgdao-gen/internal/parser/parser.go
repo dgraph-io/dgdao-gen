@@ -172,7 +172,7 @@ func Parse(pkgDir string, opts ...ParseOption) (*model.Package, error) {
 	}
 
 	// First pass: collect all struct names so we can identify edges.
-	structNames := collectStructNames(pkgAST)
+	structNames, definitions := collectTypes(pkgAST)
 
 	// Second pass: parse each struct into an Entity.
 	// Sort file names for deterministic entity ordering across runs.
@@ -209,7 +209,7 @@ func Parse(pkgDir string, opts ...ParseOption) (*model.Package, error) {
 					continue
 				}
 
-				entity, isEntity, err := parseStruct(typeSpec.Name.Name, structType, structNames, cfg.allowValueElementEntitySlices)
+				entity, isEntity, err := parseStruct(typeSpec.Name.Name, structType, structNames, definitions, cfg.allowValueElementEntitySlices)
 				if err != nil {
 					return nil, err
 				}
@@ -244,8 +244,8 @@ func Parse(pkgDir string, opts ...ParseOption) (*model.Package, error) {
 	}, nil
 }
 
-// collectStructNames returns a set of all exported struct type names in the package.
-func collectStructNames(pkg *ast.Package) map[string]bool {
+func collectTypes(pkg *ast.Package) (map[string]bool, map[string]ast.Expr) {
+	definitions := make(map[string]ast.Expr)
 	names := make(map[string]bool)
 	for _, file := range pkg.Files {
 		for _, decl := range file.Decls {
@@ -258,6 +258,7 @@ func collectStructNames(pkg *ast.Package) map[string]bool {
 				if !ok {
 					continue
 				}
+				definitions[typeSpec.Name.Name] = typeSpec.Type
 				if _, ok := typeSpec.Type.(*ast.StructType); ok {
 					if typeSpec.Name.IsExported() {
 						names[typeSpec.Name.Name] = true
@@ -266,14 +267,30 @@ func collectStructNames(pkg *ast.Package) map[string]bool {
 			}
 		}
 	}
-	return names
+	return names, definitions
+}
+
+// A named slice has the same edge cardinality as its underlying slice.
+func sliceType(expr ast.Expr, definitions map[string]ast.Expr) ast.Expr {
+	current := expr
+	for range len(definitions) {
+		id, ok := current.(*ast.Ident)
+		if !ok {
+			break
+		}
+		current = definitions[id.Name]
+	}
+	if array, ok := current.(*ast.ArrayType); ok && array.Len == nil {
+		return array
+	}
+	return expr
 }
 
 // parseStruct parses a single struct into a model.Entity. Returns the entity and
 // true if the struct qualifies as an entity (has both UID and DType fields),
 // or a zero Entity and false otherwise. An error is returned if a field
 // violates a structural constraint (e.g., value-element entity slice).
-func parseStruct(name string, st *ast.StructType, structNames map[string]bool, allowValueElement bool) (model.Entity, bool, error) {
+func parseStruct(name string, st *ast.StructType, structNames map[string]bool, definitions map[string]ast.Expr, allowValueElement bool) (model.Entity, bool, error) {
 	var fields []model.Field
 	hasUID := false
 	hasDType := false
@@ -286,7 +303,8 @@ func parseStruct(name string, st *ast.StructType, structNames map[string]bool, a
 		for _, ident := range f.Names {
 			fieldName := ident.Name
 
-			goType := typeString(f.Type)
+			fieldType := sliceType(f.Type, definitions)
+			goType := typeString(fieldType)
 			field := model.Field{
 				Name:      fieldName,
 				GoType:    goType,
@@ -399,7 +417,7 @@ func parseStruct(name string, st *ast.StructType, structNames map[string]bool, a
 				field.IsReverse = true
 			}
 
-			if err := checkSliceOfEntityIsPointer(name, fieldName, f.Type, structNames, allowValueElement); err != nil {
+			if err := checkSliceOfEntityIsPointer(name, fieldName, fieldType, structNames, allowValueElement); err != nil {
 				return model.Entity{}, false, err
 			}
 

@@ -770,11 +770,15 @@ import "github.com/dgraph-io/dgdao"
 import "encoding/json"
 import "example.org/schema/v2"
 type FilmPatch struct{}
+type Tags []string
+type Cast []*PatchFilm
 type Optional[T any] struct{ Value T }
 type Film struct {
 	UID string ` + "`json:\"uid\"`" + `
 	DType []string ` + "`json:\"dgraph.type\"`" + `
-	Description dgdao.SimString ` + "`json:\"description\"`" + `
+	Tags Tags ` + "`json:\"tags\"`" + `
+ Cast Cast ` + "`json:\"cast\"`" + `
+ Description dgdao.SimString ` + "`json:\"description\"`" + `
 	Rating json.Number ` + "`json:\"rating\"`" + `
 	Format formats.Format ` + "`json:\"format\"`" + `
 	Premiere datetime.Time ` + "`json:\"premiere\"`" + `
@@ -814,6 +818,7 @@ type PatchFilm struct {
 		strings.Count(client, `"encoding/json"`) != 1 || strings.Count(client, "SetRating(value scalar1.Number)") != 2 ||
 		!strings.Contains(client, "SetFormat(value scalar2.Format)") || !strings.Contains(client, "ClearFormat()") ||
 		!strings.Contains(client, "SetScreening(value *time.Time)") ||
+		strings.Contains(client, "SetTags(") || strings.Contains(client, "SetCast(") || !strings.Contains(client, "RemoveCast(uids ...string)") ||
 		!strings.Contains(client, "PatchFilmByUID(uid string)") || strings.Contains(client, "SetTagline(") || strings.Contains(client, "type FilmPatch ") {
 		t.Fatalf("invalid schema client:\n%s", client)
 	}
