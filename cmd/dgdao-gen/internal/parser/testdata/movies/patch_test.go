@@ -59,4 +59,16 @@ func TestAtomicPatch(t *testing.T) {
 	if r.Name != "after" || r.Tagline != "" || !r.InitialReleaseDate.Equal(date) || len(r.Directors) != 1 || r.Directors[0].UID != keep.UID {
 		t.Fatalf("unexpected film after patch: %+v", r)
 	}
+	assertTagline := func(present bool) {
+		t.Helper()
+		films, err := client.Film.Query(ctx).Filter("has(tagline)").Nodes()
+		if err != nil || (len(films) > 0) != present {
+			t.Fatalf("want has(tagline) = %t, got %d films, %v", present, len(films), err)
+		}
+	}
+	assertTagline(false)
+	if err := client.PatchFilm(film.UID).SetTagline("").Apply(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertTagline(true)
 }

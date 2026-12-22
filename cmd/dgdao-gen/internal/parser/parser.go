@@ -6,6 +6,7 @@ package parser
 import (
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"maps"
@@ -183,9 +184,12 @@ func Parse(pkgDir string, opts ...ParseOption) (*model.Package, error) {
 
 	var entities []model.Entity
 	imports := make(map[string]string)
+	packages := make(map[string]string)
+	resolver := build.Default
+	resolver.Dir = pkgDir
 	for _, fname := range fileNames {
 		file := pkgAST.Files[fname]
-		fileImports := collectImports(file)
+		fileImports := collectImports(file, &resolver, packages)
 		maps.Copy(imports, fileImports)
 		for _, decl := range file.Decls {
 			genDecl, ok := decl.(*ast.GenDecl)
@@ -439,13 +443,20 @@ func typeString(expr ast.Expr) string {
 	}
 }
 
-func collectImports(file *ast.File) map[string]string {
+func collectImports(file *ast.File, resolver *build.Context, packages map[string]string) map[string]string {
 	imports := make(map[string]string)
 	for _, imp := range file.Imports {
 		path := strings.Trim(imp.Path.Value, "`\"")
-		alias := filepath.Base(path)
+		alias := packages[path]
 		if imp.Name != nil {
 			alias = imp.Name.Name
+		} else if alias == "" {
+			// A versioned path such as go-jose/v4 declares a different package name.
+			alias = filepath.Base(path)
+			if pkg, err := resolver.Import(path, "", 0); err == nil && pkg.Name != "" {
+				alias = pkg.Name
+			}
+			packages[path] = alias
 		}
 		imports[alias] = path
 	}
